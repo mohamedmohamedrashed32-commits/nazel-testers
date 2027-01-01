@@ -77,8 +77,12 @@ if [ "${DOWNLOAD_CHECKS:-true}" = true ]; then
     sleep 0.5
   done
   PORT=${PORT:-8123}
-  export FIXTURE_URL="http://10.0.2.2:$PORT/clip.mp4"
-  export FIXTURE_SLOW_URL="http://10.0.2.2:$PORT/slow.mp4"
+  # Through 127.0.0.1, not 10.0.2.2: the app's network security config allows cleartext to
+  # loopback only, which is deliberate, and 10.0.2.2 is refused with "Cleartext HTTP traffic
+  # not permitted". adb reverse puts the fixture on the emulator's own loopback.
+  adb reverse "tcp:$PORT" "tcp:$PORT" >/dev/null 2>&1 || echo "adb reverse failed: the download checks will fail on cleartext"
+  export FIXTURE_URL="http://127.0.0.1:$PORT/clip.mp4"
+  export FIXTURE_SLOW_URL="http://127.0.0.1:$PORT/slow.mp4"
   export FIXTURE_SIZE=4194304
   export FIXTURE_SLOW_SIZE=2097152
   echo "download fixture on port $PORT: $FIXTURE_URL"
