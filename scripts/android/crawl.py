@@ -581,6 +581,50 @@ def app_log(phone, folder, name):
     return lines
 
 
+def app_port(phone):
+    """The port the app serves its own page on, taken from its own log line.
+
+    The app answers on 127.0.0.1 at a port it picks; `adb forward` on that port
+    lets the checks ask the app what it thinks it is doing, instead of inferring
+    it from a page that may not have redrawn.
+    """
+    lines = phone.adb("logcat", "-d", "-v", "brief", "-s", "python", quiet=True)
+    found = re.findall(r"service-answered[^\n]*port=(\d+)", lines)
+    return found[-1] if found else ""
+
+
+def app_api(phone, path, port=""):
+    """One GET against the app's own HTTP API, through adb forward."""
+    port = port or app_port(phone)
+    if not port:
+        return None
+    phone.adb("forward", "tcp:%s" % port, "tcp:%s" % port, quiet=True)
+    done = subprocess.run(["curl", "-s", "--max-time", "5", "http://127.0.0.1:%s%s" % (port, path)],
+                          cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                          check=False, timeout=20)
+    try:
+        return json.loads(done.stdout or "null")
+    except ValueError:
+        return None
+
+
+def probe(phone, folder, name, port=""):
+    """The app's own account of its jobs, its state and its saved files."""
+    folder.mkdir(parents=True, exist_ok=True)
+    out = {}
+    for path in ("/api/jobs", "/api/state", "/api/downloads"):
+        out[path] = app_api(phone, path, port)
+    (folder / (name + ".api.json")).write_text(
+        json.dumps(out, indent=2, ensure_ascii=False)[:200000], encoding="utf-8")
+    return out
+
+
+def job_states(probe_result):
+    """The jobs the app says it has, as state words, for a finding's detail."""
+    jobs = ((probe_result or {}).get("/api/jobs") or {}).get("jobs") or []
+    return [str(job.get("state")) for job in jobs]
+
+
 def screen_words(phone):
     """Every word on the screen now, in order, so a finding carries what the phone showed."""
     words = [item["text"] for item in controls(phone) if item["text"]]
@@ -730,6 +774,8 @@ def download_checks(crawler):
     started, before = run(url, want, "finish")
     if started:
         capture(phone, folder, "01-pressed")
+        port = app_port(phone)
+        probe(phone, folder, "01-pressed", port)
         watch(phone, folder, "01-watch")
         done = finished(phone, before, want)
         after = published_files(phone)
@@ -763,8 +809,10 @@ def download_checks(crawler):
             if not part:
                 capture(phone, folder, "02-slow-stuck")
                 app_log(phone, folder, "02-slow-stuck")
+                app = probe(phone, folder, "02-slow-stuck")
                 issue("A slow download never showed progress", "major",
-                      "no percentage between 3%% and 95%%; the screen said %r" % (screen_words(phone),))
+                      "no percentage between 3%% and 95%%; the screen said %r; the app's own jobs said %r"
+                      % (screen_words(phone), job_states(app)))
             else:
                 # The running job's own pill says إيقاف and pauses it; the row's
                 # percentage is on the downloads screen, not always on a button.
@@ -804,8 +852,10 @@ def download_checks(crawler):
             if stop is None:
                 capture(phone, folder, "03-no-cancel")
                 app_log(phone, folder, "03-no-cancel")
+                app = probe(phone, folder, "03-no-cancel")
                 issue("A running download offers no cancel", "major",
-                      "no إلغاء التحميل button while it ran; the screen said %r" % (screen_words(phone),))
+                      "no إلغاء التحميل button while it ran; the screen said %r; the app's own jobs said %r"
+                      % (screen_words(phone), job_states(app)))
             else:
                 phone.tap(stop["x"], stop["y"])
                 cancelled = wait_for(phone, lambda i: find(i, "ملغي"), seconds=30)
