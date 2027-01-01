@@ -603,6 +603,26 @@ def watch(phone, folder, name, seconds=24, every=2.0):
 ROW_BUTTONS = ("تحميل", "استكمال", "إعادة", "تم")
 
 
+def row_pill(items, url):
+    """The pill of the row that belongs to this link, not whatever button is first.
+
+    A finished check leaves its row on the screen with its own word on it; pressing
+    the first pill then presses that row, and the next check reports a download that
+    never started. The app titles a row with the file's own name, so the row is found
+    by that name and the pill is the first button after it.
+    """
+    name = url.rstrip("/").rsplit("/", 1)[-1].split("?")[0]
+    stem = name.rsplit(".", 1)[0] if "." in name else name
+    index = next((i for i, item in enumerate(items)
+                  if item["text"].strip().lower() == stem.lower()), None)
+    if index is None:
+        return None
+    for item in items[index:]:
+        if item["kind"] == "button" and item["text"].strip() in ROW_BUTTONS:
+            return item
+    return None
+
+
 def start_download(phone, url):
     """Paste the link, scan it, and press the first download button.
 
@@ -641,7 +661,7 @@ def start_download(phone, url):
         scan = find(items, "فحص الرابط")
     if scan:
         phone.tap(scan["x"], scan["y"])
-    row = wait_for(phone, lambda i: find(i, *ROW_BUTTONS, kind="button"), seconds=120)
+    row = wait_for(phone, lambda i: row_pill(i, url) or find(i, *ROW_BUTTONS, kind="button"), seconds=120)
     if not row:
         return False, controls(phone), ""
     if row["text"].startswith(("إعادة", "تم")):
@@ -746,13 +766,14 @@ def download_checks(crawler):
                 issue("A slow download never showed progress", "major",
                       "no percentage between 3%% and 95%%; the screen said %r" % (screen_words(phone),))
             else:
-                go = find(controls(phone), kind="button")
+                # The running job's own pill says إيقاف and pauses it; the row's
+                # percentage is on the downloads screen, not always on a button.
+                go = find(controls(phone), "إيقاف", kind="button") or find(controls(phone), "%", kind="button")
                 paused = None
-                for item in controls(phone):
-                    if re.search(r"\d{1,3}%", item["text"]) and item["kind"] == "button":
-                        phone.tap(item["x"], item["y"])       # the row's own button pauses a running job
-                        paused = item
-                        break
+                if go is not None:
+                    phone.tap(go["x"], go["y"])
+                    paused = go
+                (folder / "02-pause-tapped.txt").write_text("tapped: %r\n" % (paused,), encoding="utf-8")
                 held = wait_for(phone, lambda i: find(i, "استكمال", kind="button"), seconds=30)
                 if not held:
                     issue("A running download did not pause", "major", "no استكمال button after the pause")
@@ -770,10 +791,12 @@ def download_checks(crawler):
                         checks.append({"title": "Pause and resume finished the file whole", "severity": "info",
                                        "screens": ["download-checks"], "detail": "%d bytes" % want_slow})
 
-    # 3. cancel: no file, and the row says so
-    if slow:
+    # 3. cancel: no file, and the row says so. A link of its own, because the app
+    # keeps one row per link and a row that already says تم cannot be started again.
+    stop_url = os.environ.get("FIXTURE_CANCEL_URL") or slow
+    if stop_url:
         before = published_files(phone)
-        pressed, items, what = start_download(phone, slow)
+        pressed, items, what = start_download(phone, stop_url)
         (folder / "03-pressed-cancel.txt").write_text("pressed: %s\n" % what, encoding="utf-8")
         if pressed:
             wait_for(phone, lambda i: (percent_of(i) or 0) > 3, seconds=60, every=2.0)

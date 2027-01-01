@@ -21,9 +21,14 @@ HERE = Path(__file__).resolve().parent / "fixtures"
 # The fixtures are real media, not a byte pattern: the app checks what it received
 # is video, and a pattern file fails with "not valid video or audio" after the
 # transfer has already worked, which hides the thing under test.
-NAMES = ("clip.mp4", "slow.mp4")
-SLOW_RATE = 4 * 1024            # bytes a second: a few seconds to pause or cancel inside
+# cancel.mp4 is a third name so the cancel check starts a row of its own: the app
+# remembers a row per link, and a second press on a row that already says تم does
+# nothing (which is exactly how the cancel check found no running download).
+NAMES = ("clip.mp4", "slow.mp4", "cancel.mp4")
+SLOW_RATE = 1024                # bytes a second per connection: long enough to pause or
+                                # cancel inside even when the app opens several connections
 CHUNK = 4 * 1024
+CHUNK_SLOW = 1024               # a smaller piece, so the rate is the rate and not a burst
 
 
 def sizes():
@@ -71,7 +76,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        slow = name.startswith("slow")
+        slow = name.startswith(("slow", "cancel"))
         start, end = 0, size - 1
         partial = False
         header = (self.headers.get("Range") or "").strip()
@@ -103,14 +108,17 @@ class Handler(BaseHTTPRequestHandler):
         sent = 0
         began = time.monotonic()
         try:
+            piece_size = CHUNK_SLOW if slow else CHUNK
             while sent < length:
-                piece = data[start + sent:start + sent + min(CHUNK, length - sent)]
+                piece = data[start + sent:start + sent + min(piece_size, length - sent)]
                 self.wfile.write(piece)
                 sent += len(piece)
-                if slow:                       # a rate a phone can be paused inside
+                if slow:
+                    # Wait out the rate with no ceiling: a capped sleep turns the slow
+                    # file into a fast one, and then pause and cancel have no window.
                     behind = sent / SLOW_RATE - (time.monotonic() - began)
                     if behind > 0:
-                        time.sleep(min(behind, 0.5))
+                        time.sleep(behind)
         except (BrokenPipeError, ConnectionResetError):
             pass                               # the app cancelled or went away
 

@@ -7,6 +7,7 @@ checks pass for the wrong reason.
 """
 import importlib.util
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -69,6 +70,25 @@ class FixtureServerTest(unittest.TestCase):
         # still moving a couple of seconds in.
         self.assertLess(fixture.SLOW_RATE, fixture.SLOW_SIZE / 2)
         self.assertGreater(fixture.SLOW_SIZE, fixture.SLOW_RATE)
+
+    def test_the_cancel_file_is_a_third_slow_link(self):
+        # The cancel check needs a link of its own: the app keeps one row per link,
+        # and a row that already says تم cannot be started again.
+        self.assertIn("cancel.mp4", fixture.NAMES)
+        self.assertLessEqual(fixture.SLOW_RATE, 2 * 1024)
+        # A read of the whole slow file is still going after three seconds: that is
+        # the window the pause and cancel checks need. A capped sleep used to make
+        # the slow file arrive as fast as the quick one.
+        done = {}
+
+        def read_all():
+            done["body"] = self.get("/cancel.mp4").read()
+
+        thread = threading.Thread(target=read_all, daemon=True)
+        thread.start()
+        thread.join(3.0)
+        self.assertNotIn("body", done)
+        self.assertGreater(fixture.SLOW_SIZE / fixture.SLOW_RATE, 10)
 
     def test_an_unknown_name_is_a_404(self):
         self.assertEqual(self.get("/nothing.mp4").status, 404)
