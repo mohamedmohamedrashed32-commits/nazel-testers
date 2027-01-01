@@ -113,6 +113,13 @@ def main(argv=None):
     lines = [x for x in crash.splitlines() if x.strip() and not x.startswith("-----")
              and ("ActivityManager" not in x or "ANR in" in x)]
     if lines:
+        # Kept next to the screenshot: the run log is not enough to say what logged, and a finding
+        # that cannot say which line it came from cannot be fixed.
+        try:
+            (out / f"{nn}.errors.txt").write_text("\n".join(lines[-40:]) + "\n", encoding="utf-8")
+            print(f"errors kept: {out}/{nn}.errors.txt")
+        except OSError:  # keeping the lines must never break seeing the screen
+            pass
         print("ERRORS SINCE LAST SCREENSHOT:\n" + "\n".join(lines[-15:]))
     warning = progress.note(nn, state(root), texts(root), check, progress.android_problems(crash, os.environ.get("APP_ID", "")))
     if warning:
