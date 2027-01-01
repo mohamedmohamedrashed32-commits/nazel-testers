@@ -530,12 +530,19 @@ def published_files(phone):
     return sizes
 
 
+ROW_BUTTONS = ("تحميل", "استكمال", "إعادة", "تم")
+
+
 def start_download(phone, url):
-    """Paste the link, scan it, and press the first download button. Returns True when a row appeared."""
+    """Paste the link, scan it, and press the first download button.
+
+    Returns (pressed, items): items is the screen at the moment it gave up, so the
+    reason the row never appeared is in the finding rather than in a guess.
+    """
     items = controls(phone)
     field = find(items, kind="field")
     if field is None:
-        return False
+        return False, items
     clear = find(items, "مسح الرابط")
     if clear:
         phone.tap(clear["x"], clear["y"])
@@ -545,11 +552,22 @@ def start_download(phone, url):
     scan = find(items, "فحص الرابط")
     if scan:
         phone.tap(scan["x"], scan["y"])
-    row = wait_for(phone, lambda i: find(i, "تحميل", "استكمال", kind="button"), seconds=120)
+    row = wait_for(phone, lambda i: find(i, *ROW_BUTTONS, kind="button"), seconds=120)
     if not row:
-        return False
+        return False, controls(phone)
+    if row["text"].startswith(("إعادة", "تم")):
+        # The row is already over: the scan worked and the download did not.
+        return True, controls(phone)
     phone.tap(row["x"], row["y"])
-    return True
+    return True, controls(phone)
+
+
+def reason_on_screen(items):
+    """The row's own words, so a failure carries the app's reason and not just ours."""
+    for item in items:
+        if "فشل" in item["text"] or "خطأ" in item["text"]:
+            return item["text"]
+    return ""
 
 
 def download_checks(crawler):
@@ -568,8 +586,11 @@ def download_checks(crawler):
 
     def run(url, size, tag):
         before = published_files(phone)
-        if not start_download(phone, url):
-            issue("A download could not be started", "critical", "%s: no download button appeared for the link" % tag)
+        pressed, items = start_download(phone, url)
+        if not pressed:
+            issue("A download could not be started", "critical",
+                  "%s: no download row appeared; the screen said %r"
+                  % (tag, [i["text"] for i in items][:8]))
             return None, before
         return True, before
 
@@ -580,7 +601,9 @@ def download_checks(crawler):
         after = published_files(phone)
         new = {name: size for name, size in after.items() if name not in before}
         if not done:
-            issue("A download did not finish", "critical", "the row never said تم for a %d byte file" % want)
+            issue("A download did not finish", "critical",
+                  "no تم for a %d byte file; the row said %r"
+                  % (want, reason_on_screen(controls(phone))))
         elif not any(size == want for size in new.values()):
             issue("The finished file is not the size it should be", "critical",
                   "expected %d bytes, the new files are %r" % (want, new))
@@ -591,8 +614,11 @@ def download_checks(crawler):
     # 2. pause, then resume, and the file still finishes whole
     if slow and want_slow:
         before = published_files(phone)
-        if not start_download(phone, slow):
-            issue("A download could not be started", "critical", "resume: no download button appeared")
+        pressed, items = start_download(phone, slow)
+        if not pressed:
+            issue("A download could not be started", "critical",
+                  "resume: no download row appeared; the screen said %r"
+                  % ([i["text"] for i in items][:8],))
         else:
             part = wait_for(phone, lambda i: (percent_of(i) or 0) > 3 and (percent_of(i) or 100) < 95,
                             seconds=90, every=2.0)
@@ -626,7 +652,8 @@ def download_checks(crawler):
     # 3. cancel: no file, and the row says so
     if slow:
         before = published_files(phone)
-        if start_download(phone, slow):
+        pressed, items = start_download(phone, slow)
+        if pressed:
             wait_for(phone, lambda i: (percent_of(i) or 0) > 3, seconds=60, every=2.0)
             stop = find(controls(phone), "إلغاء التحميل", "مسح الصف")
             if stop is None:
