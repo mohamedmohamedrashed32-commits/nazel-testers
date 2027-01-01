@@ -539,8 +539,19 @@ def start_download(phone, url):
     Returns (pressed, items): items is the screen at the moment it gave up, so the
     reason the row never appeared is in the finding rather than in a guess.
     """
+    # The map leaves the app wherever it stopped, usually the downloads tab: come
+    # back to the screen with the link field before looking for it.
     items = controls(phone)
     field = find(items, kind="field")
+    for _ in range(3):
+        if field is not None:
+            break
+        tab = find(items, "التحميل", kind="button")
+        if tab is None:
+            break
+        phone.tap(tab["x"], tab["y"])
+        items = controls(phone)
+        field = find(items, kind="field")
     if field is None:
         return False, items
     clear = find(items, "مسح الرابط")
