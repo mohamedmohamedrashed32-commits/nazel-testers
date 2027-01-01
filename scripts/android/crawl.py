@@ -647,6 +647,27 @@ def watch(phone, folder, name, seconds=24, every=2.0):
 ROW_BUTTONS = ("تحميل", "استكمال", "إعادة", "تم")
 
 
+def back_to_link(phone, seconds=120):
+    """Wait for the screen with the link box, tapping the download tab until it comes.
+
+    A cold WebView can take minutes on a loaded emulator. Restarting the app before
+    the checks looked tidy and cost five personas their run: the check then pressed
+    at a splash screen that only said "Nazel". Waiting for the screen is the honest
+    version, and the row-scoped press is what keeps a leftover row from being pressed.
+    """
+    deadline = time.monotonic() + seconds
+    while True:
+        items = controls(phone)
+        if link_field(items) is not None:
+            return True
+        tab = find(items, "التحميل", kind="button")
+        if tab is not None:
+            phone.tap(tab["x"], tab["y"])
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(3)
+
+
 def row_pill(items, url):
     """The pill of the row that belongs to this link, not whatever button is first.
 
@@ -749,10 +770,10 @@ def download_checks(crawler):
     folder = crawler.results / "download-checks"
     folder.mkdir(parents=True, exist_ok=True)
 
-    # A clean app: a row left over from the map would be pressed instead of a new
-    # download, and the check would report the map's leftovers as its own result.
-    phone.restart()
-    wait_for(phone, lambda i: link_field(i) is not None, seconds=90)
+    # The link screen, not a restart: a cold WebView outlasts a short wait, and the
+    # checks then run against a splash screen (five personas lost their run to that).
+    if not back_to_link(phone):
+        capture(phone, folder, "00-no-link-screen")
     capture(phone, folder, "00-fresh-start")
 
     def issue(title, severity, detail):
