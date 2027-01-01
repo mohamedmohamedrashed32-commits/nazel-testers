@@ -542,7 +542,7 @@ def start_download(phone, url):
     # The map leaves the app wherever it stopped, usually the downloads tab: come
     # back to the screen with the link field before looking for it.
     items = controls(phone)
-    field = find(items, kind="field")
+    field = link_field(items)
     for _ in range(3):
         if field is not None:
             break
@@ -551,7 +551,7 @@ def start_download(phone, url):
             break
         phone.tap(tab["x"], tab["y"])
         items = controls(phone)
-        field = find(items, kind="field")
+        field = link_field(items)
     if field is None:
         return False, items
     clear = find(items, "مسح الرابط")
@@ -560,7 +560,14 @@ def start_download(phone, url):
     phone.tap(field["x"], field["y"])
     phone.type(url)
     phone.hide_keyboard()
-    scan = find(items, "فحص الرابط")
+    typed = controls(phone)
+    if not any(url[:12] in item["text"] for item in typed):
+        # The text did not land: say so with the screen, rather than waiting two
+        # minutes for a row that cannot come.
+        return False, typed
+    scan = find(typed, "فحص الرابط", "بحث")
+    if scan is None:
+        scan = find(items, "فحص الرابط")
     if scan:
         phone.tap(scan["x"], scan["y"])
     row = wait_for(phone, lambda i: find(i, *ROW_BUTTONS, kind="button"), seconds=120)
@@ -571,6 +578,19 @@ def start_download(phone, url):
         return True, controls(phone)
     phone.tap(row["x"], row["y"])
     return True, controls(phone)
+
+
+def link_field(items):
+    """The link box, not the search box: the first field after the link label."""
+    label = next((index for index, item in enumerate(items)
+                  if "رابط التحميل" in item["text"] or "https://" in item["text"]), None)
+    if label is not None:
+        for item in items[label:]:
+            if item["kind"] == "field":
+                return item
+    fields = [item for item in items if item["kind"] == "field"]
+    # No label on this screen: the link box is the wider one, the search box is a pill.
+    return max(fields, key=lambda item: item["x"]) if len(fields) > 1 else (fields[0] if fields else None)
 
 
 def reason_on_screen(items):
@@ -601,7 +621,7 @@ def download_checks(crawler):
         if not pressed:
             issue("A download could not be started", "critical",
                   "%s: no download row appeared; the screen said %r"
-                  % (tag, [i["text"] for i in items][:8]))
+                  % (tag, [i["text"] for i in items][:20]))
             return None, before
         return True, before
 
@@ -629,7 +649,7 @@ def download_checks(crawler):
         if not pressed:
             issue("A download could not be started", "critical",
                   "resume: no download row appeared; the screen said %r"
-                  % ([i["text"] for i in items][:8],))
+                  % ([i["text"] for i in items][:20],))
         else:
             part = wait_for(phone, lambda i: (percent_of(i) or 0) > 3 and (percent_of(i) or 100) < 95,
                             seconds=90, every=2.0)
