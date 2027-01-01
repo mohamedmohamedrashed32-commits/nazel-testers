@@ -729,6 +729,36 @@ def row_pill(items, url):
     return None
 
 
+def type_link(phone, url, tries=3):
+    """Put the link in the link box and prove it landed as typed.
+
+    A prefix check let a mangled link through: the page rewrites the field from its
+    own state, and typing at the same time produced "http://127http://127.0.80123/
+    clip.mp4.1", the scan failed with "مفيش اتصال بالإنترنت", and the check reported
+    a download that never happened. Only the whole link counts, and a field that will
+    not hold it is said out loud instead of being scanned.
+    """
+    for attempt in range(tries):
+        items = controls(phone)
+        field = link_field(items)
+        if field is None:
+            return False, items, "no link box on the screen"
+        clear = find(items, "مسح الرابط")
+        if clear:
+            phone.tap(clear["x"], clear["y"])
+        phone.tap(field["x"], field["y"])
+        phone.type(url)
+        phone.hide_keyboard()
+        typed = controls(phone)
+        got = next((item["text"] for item in typed
+                    if item["kind"] == "field" and (url[:8] in item["text"] or item["text"] in url)), "")
+        if got == url:
+            return True, typed, ""
+        last = got or "(the field is empty)"
+        time.sleep(2)
+    return False, controls(phone), "the field holds %r, not the link" % (last,)
+
+
 def start_download(phone, url):
     """Paste the link, scan it, and press the first download button.
 
@@ -751,17 +781,11 @@ def start_download(phone, url):
         field = link_field(items)
     if field is None:
         return False, items, ""
-    clear = find(items, "مسح الرابط")
-    if clear:
-        phone.tap(clear["x"], clear["y"])
-    phone.tap(field["x"], field["y"])
-    phone.type(url)
-    phone.hide_keyboard()
-    typed = controls(phone)
-    if not any(url[:12] in item["text"] for item in typed):
-        # The text did not land: say so with the screen, rather than waiting two
-        # minutes for a row that cannot come.
-        return False, typed, ""
+    landed, typed, why = type_link(phone, url)
+    if not landed:
+        # The link did not land as typed: say so with the field's own text, rather
+        # than waiting two minutes for a row that cannot come.
+        return False, typed, why
     scan = find(typed, "فحص الرابط", "بحث")
     if scan is None:
         scan = find(items, "فحص الرابط")
@@ -826,8 +850,8 @@ def download_checks(crawler):
         if not pressed:
             capture(phone, folder, "00-no-row-" + tag)
             issue("A download could not be started", "critical",
-                  "%s: no download row appeared; the screen said %r"
-                  % (tag, [i["text"] for i in items][:20]))
+                  "%s: no download row appeared%s; the screen said %r"
+                  % (tag, (": " + what) if what else "", [i["text"] for i in items][:20]))
             return None, before
         (folder / ("00-pressed-" + tag + ".txt")).write_text("pressed: %s\n" % what, encoding="utf-8")
         return True, before
@@ -863,8 +887,8 @@ def download_checks(crawler):
         if not pressed:
             capture(phone, folder, "02-no-row-resume")
             issue("A download could not be started", "critical",
-                  "resume: no download row appeared; the screen said %r"
-                  % ([i["text"] for i in items][:20],))
+                  "resume: no download row appeared%s; the screen said %r"
+                  % ((": " + what) if what else "", [i["text"] for i in items][:20]))
         else:
             part = wait_for(phone, lambda i: (percent_of(i) or 0) > 3 and (percent_of(i) or 100) < 95,
                             seconds=90, every=2.0)
