@@ -591,8 +591,12 @@ def app_port(phone):
     lets the checks ask the app what it thinks it is doing, instead of inferring
     it from a page that may not have redrawn.
     """
-    lines = phone.adb("logcat", "-d", "-v", "brief", "-s", "python", quiet=True)
-    found = re.findall(r"service-answered[^\n]*port=(\d+)", lines)
+    # The whole dump, not `-s python`: a tag filter that matches nothing reads as
+    # "the app has no port", and an empty port turned the probe into silence.
+    lines = phone.adb("logcat", "-d", "-v", "brief", quiet=True)
+    found = re.findall(r"service-answered[^\n]*?port=(\d+)", lines)
+    if not found:
+        found = re.findall(r"127\.0\.0\.1:(\d{4,5})/boot", lines)
     return found[-1] if found else ""
 
 
