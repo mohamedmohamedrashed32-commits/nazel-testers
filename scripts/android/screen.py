@@ -63,6 +63,31 @@ def texts(root):
     return list(dict.fromkeys(t for t in found if t))
 
 
+def own_errors(log, app_id):
+    """The error lines that belong to this app: its own crash blocks, and any line naming it.
+
+    The crash buffer and the ActivityManager lines hold every process on the
+    device: an emulator whose own launcher stops responding, or whose System UI
+    throws, is not this app's error and must not be reported as one. A line
+    counts when it names the app or sits in a crash block whose Process line
+    does.
+    """
+    if not app_id:
+        return []
+    kept, owner = [], None
+    for line in (log or "").splitlines():
+        if not line.strip() or line.startswith("-----"):
+            continue
+        if "FATAL EXCEPTION" in line or "beginning of" in line:
+            owner = None            # a new crash block: its owner is named on a Process line
+        process = re.search(r"\bProcess:\s*([^,\s]+)", line)
+        if process:
+            owner = process.group(1).split(":")[0]
+        if owner == app_id or app_id in line:
+            kept.append(line)
+    return [x for x in kept if "ActivityManager" not in x or "ANR in" in x]
+
+
 def main(argv=None):
     from PIL import Image
 
@@ -109,9 +134,7 @@ def main(argv=None):
         pass
     crash = adb("logcat", "-d", "-b", "crash") + adb("logcat", "-d", "AndroidRuntime:E", "ReactNativeJS:E", "ActivityManager:E", "*:S")
     adb("logcat", "-c")
-    # ActivityManager is read for one thing: an app that does not respond
-    lines = [x for x in crash.splitlines() if x.strip() and not x.startswith("-----")
-             and ("ActivityManager" not in x or "ANR in" in x)]
+    lines = own_errors(crash, os.environ.get("APP_ID", ""))
     if lines:
         # Kept next to the screenshot: the run log is not enough to say what logged, and a finding
         # that cannot say which line it came from cannot be fixed.

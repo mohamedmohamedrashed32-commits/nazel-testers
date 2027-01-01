@@ -345,6 +345,13 @@ class Crawler:
         self.start()
         self.arrive()
         if self.here is None:
+            if not self.view.get("packages"):
+                # Nothing could be read off the screen: the device's own UI may
+                # have failed, and that is not the app failing to open.
+                self.issues.append({"title": "The screen could not be read, so the run stopped",
+                                    "severity": "major",
+                                    "screens": [f"{self.folder.name}/{self.view['number']}"]})
+                return
             self.issues.append({"title": "The app did not open on a screen of its own", "severity": "critical",
                                 "screens": [f"{self.folder.name}/{self.view['number']}"]})
             return

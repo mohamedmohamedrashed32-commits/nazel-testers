@@ -201,3 +201,36 @@ class AndroidScreenElements(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnErrorsTest(unittest.TestCase):
+    """Another process's crash is not this app's error."""
+
+    APP = "com.nazel.downloader"
+    SYSTEM_UI = (
+        "01-01 16:01:34.600  2238  2238 E AndroidRuntime: FATAL EXCEPTION: main\n"
+        "01-01 16:01:34.600  2238  2238 E AndroidRuntime: Process: com.android.systemui, PID: 2238\n"
+        "01-01 16:01:34.600  2238  2238 E AndroidRuntime: java.lang.NullPointerException: boom\n"
+    )
+    OUR_CRASH = (
+        "01-01 16:05:00.000  4242  4242 E AndroidRuntime: FATAL EXCEPTION: main\n"
+        "01-01 16:05:00.000  4242  4242 E AndroidRuntime: Process: com.nazel.downloader, PID: 4242\n"
+        "01-01 16:05:00.000  4242  4242 E AndroidRuntime: java.lang.IllegalStateException: bad\n"
+    )
+
+    def test_another_process_crash_is_left_out(self):
+        self.assertEqual(android_screen.own_errors(self.SYSTEM_UI, self.APP), [])
+
+    def test_our_own_crash_is_kept(self):
+        kept = android_screen.own_errors(self.OUR_CRASH, self.APP)
+        self.assertTrue(any("IllegalStateException" in line for line in kept), kept)
+
+    def test_the_launchers_anr_is_left_out(self):
+        log = ("01-01 16:04:26.417  3706 10295 E ActivityManager: ANR in com.google.android.apps.nexuslauncher "
+               "(com.google.android.apps.nexuslauncher/.NexusLauncherActivity)\n")
+        self.assertEqual(android_screen.own_errors(log, self.APP), [])
+
+    def test_our_own_anr_is_kept(self):
+        log = ("01-01 16:04:26.417  3706 10295 E ActivityManager: ANR in com.nazel.downloader "
+               "(com.nazel.downloader/.MainActivity)\n")
+        self.assertEqual(len(android_screen.own_errors(log, self.APP)), 1)
