@@ -63,6 +63,28 @@ fi
 adb emu geo fix "${GEO#*,}" "${GEO%,*}" >/dev/null 2>&1   # longitude first
 # The state the app needs before it opens, from fixtures/ (docs/fixtures.md). A file that is not valid stops here
 python3 scripts/fixtures.py state --app-id "$APP_ID" --platform android || exit 1
+# The download checks need something real to download: a local server that honours Range, reachable
+# from the emulator as 10.0.2.2. Without it the robot only maps screens, and an app whose transfer
+# dies the moment a download starts passes every run (which is how one reached the user's phone).
+FIXTURE_PID=""
+if [ "${DOWNLOAD_CHECKS:-true}" = true ]; then
+  python3 scripts/android/fixture_download.py results/fixture-download 8123 >/tmp/fixture-download.port 2>/tmp/fixture-download.log &
+  FIXTURE_PID=$!
+  PORT=""
+  for _ in $(seq 1 20); do
+    PORT=$(head -1 /tmp/fixture-download.port 2>/dev/null)
+    [ -n "$PORT" ] && curl -sf -o /dev/null "http://127.0.0.1:$PORT/clip.mp4" && break
+    sleep 0.5
+  done
+  PORT=${PORT:-8123}
+  export FIXTURE_URL="http://10.0.2.2:$PORT/clip.mp4"
+  export FIXTURE_SLOW_URL="http://10.0.2.2:$PORT/slow.mp4"
+  export FIXTURE_SIZE=4194304
+  export FIXTURE_SLOW_SIZE=2097152
+  echo "download fixture on port $PORT: $FIXTURE_URL"
+fi
+cleanup_fixture() { [ -n "$FIXTURE_PID" ] && kill "$FIXTURE_PID" 2>/dev/null; return 0; }
+trap cleanup_fixture EXIT
 adb shell monkey -p "$APP_ID" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
 adb logcat -c; sleep 5
 [ -n "${REPLAY_TRACES:-}" ] || python3 scripts/fixtures.py start --app-id "$APP_ID" --platform android

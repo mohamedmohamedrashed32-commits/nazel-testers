@@ -443,6 +443,216 @@ class Crawler:
         return summary
 
 
+# ---------- the download checks: the one thing the app is for ----------
+# The map proves the screens open. This proves the app downloads, resumes and
+# cancels, against a local fixture server (scripts/android/fixture_download.py)
+# that honours Range: a persona that only maps would pass an app whose transfer
+# dies the moment a real download starts, which is exactly what happened.
+
+MEDIA_URIS = ("content://media/external/video/media", "content://media/external/audio/media")
+
+
+def controls(phone):
+    """Every named control on the screen now, as dicts with a centre in real pixels."""
+    phone.adb("shell", "uiautomator", "dump", "/data/local/tmp/dlcheck.xml", quiet=True)
+    xml = phone.adb("exec-out", "cat", "/data/local/tmp/dlcheck.xml", quiet=True)
+    root = parse_xml_bytes(xml.encode("utf-8", "replace"))
+    if root is None:
+        return []
+    size = re.search(r"(\d+)x(\d+)", phone.adb("shell", "wm", "size", quiet=True))
+    width, height = (int(size.group(1)), int(size.group(2))) if size else (1080, 2400)
+    found = []
+    for node in root.iter("node"):
+        text = " ".join((node.get("text") or "").split())
+        desc = " ".join((node.get("content-desc") or "").split())
+        edit = (node.get("class") or "").endswith("EditText")
+        if not (text or desc or edit):
+            continue
+        box = re.findall(r"-?\d+", node.get("bounds") or "")
+        if len(box) != 4:
+            continue
+        x1, y1, x2, y2 = map(int, box)
+        if x2 <= x1 or y2 <= y1:
+            continue
+        cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+        if not (0 <= cx <= width and 0 <= cy <= height):
+            continue
+        kind = "field" if edit else ("button" if node.get("clickable") == "true" else "text")
+        found.append({"kind": kind, "text": (text or desc)[:70], "x": cx, "y": cy})
+    return found
+
+
+def find(items, *texts, kind=None):
+    for item in items:
+        if kind and item["kind"] != kind:
+            continue
+        if any(text and text in item["text"] for text in texts):
+            return item
+    return None
+
+
+def wait_for(phone, wanted, seconds=90, every=3.0):
+    """Poll the screen until `wanted(items)` returns something true."""
+    deadline = time.monotonic() + seconds
+    items = controls(phone)
+    while time.monotonic() < deadline:
+        answer = wanted(items)
+        if answer:
+            return answer
+        time.sleep(every)
+        items = controls(phone)
+    return None
+
+
+def percent_of(items):
+    for item in items:
+        match = re.search(r"(\d{1,3})%", item["text"])
+        if match:
+            return int(match.group(1))
+    return None
+
+
+def published_files(phone):
+    """name -> size of every file the app has published, as the device's own media index sees it.
+
+    Read through MediaStore, not through a folder: the tools never touch the shared
+    storage, and this is the list the user's gallery and Downloads app show.
+    """
+    sizes = {}
+    for uri in MEDIA_URIS:
+        rows = phone.adb("shell", "content", "query", "--uri", uri,
+                         "--projection", "_display_name:_size", quiet=True)
+        for name, size in re.findall(r"_display_name=([^,\s]+).*?_size=(\d+)", rows):
+            try:
+                sizes[name] = int(size)
+            except ValueError:
+                continue
+    return sizes
+
+
+def start_download(phone, url):
+    """Paste the link, scan it, and press the first download button. Returns True when a row appeared."""
+    items = controls(phone)
+    field = find(items, kind="field")
+    if field is None:
+        return False
+    clear = find(items, "مسح الرابط")
+    if clear:
+        phone.tap(clear["x"], clear["y"])
+    phone.tap(field["x"], field["y"])
+    phone.type(url)
+    phone.hide_keyboard()
+    scan = find(items, "فحص الرابط")
+    if scan:
+        phone.tap(scan["x"], scan["y"])
+    row = wait_for(phone, lambda i: find(i, "تحميل", "استكمال", kind="button"), seconds=120)
+    if not row:
+        return False
+    phone.tap(row["x"], row["y"])
+    return True
+
+
+def download_checks(crawler):
+    """Finish, pause-and-resume, and cancel, each against the local fixture."""
+    url = os.environ.get("FIXTURE_URL")
+    slow = os.environ.get("FIXTURE_SLOW_URL")
+    want = int(os.environ.get("FIXTURE_SIZE") or 0)
+    want_slow = int(os.environ.get("FIXTURE_SLOW_SIZE") or 0)
+    if not (url and want):
+        return
+    phone = crawler.phone
+    checks = []
+
+    def issue(title, severity, detail):
+        checks.append({"title": title, "severity": severity, "screens": ["download-checks"], "detail": detail})
+
+    def run(url, size, tag):
+        before = published_files(phone)
+        if not start_download(phone, url):
+            issue("A download could not be started", "critical", "%s: no download button appeared for the link" % tag)
+            return None, before
+        return True, before
+
+    # 1. a download that finishes
+    started, before = run(url, want, "finish")
+    if started:
+        done = wait_for(phone, lambda i: find(i, "تم", kind="button"), seconds=180)
+        after = published_files(phone)
+        new = {name: size for name, size in after.items() if name not in before}
+        if not done:
+            issue("A download did not finish", "critical", "the row never said تم for a %d byte file" % want)
+        elif not any(size == want for size in new.values()):
+            issue("The finished file is not the size it should be", "critical",
+                  "expected %d bytes, the new files are %r" % (want, new))
+        else:
+            checks.append({"title": "A download finished at the right size", "severity": "info",
+                           "screens": ["download-checks"], "detail": "%d bytes" % want})
+
+    # 2. pause, then resume, and the file still finishes whole
+    if slow and want_slow:
+        before = published_files(phone)
+        if not start_download(phone, slow):
+            issue("A download could not be started", "critical", "resume: no download button appeared")
+        else:
+            part = wait_for(phone, lambda i: (percent_of(i) or 0) > 3 and (percent_of(i) or 100) < 95,
+                            seconds=90, every=2.0)
+            if not part:
+                issue("A slow download never showed progress", "major", "no percentage between 3% and 95%")
+            else:
+                go = find(controls(phone), kind="button")
+                paused = None
+                for item in controls(phone):
+                    if re.search(r"\d{1,3}%", item["text"]) and item["kind"] == "button":
+                        phone.tap(item["x"], item["y"])       # the row's own button pauses a running job
+                        paused = item
+                        break
+                held = wait_for(phone, lambda i: find(i, "استكمال", kind="button"), seconds=30)
+                if not held:
+                    issue("A running download did not pause", "major", "no استكمال button after the pause")
+                else:
+                    phone.tap(held["x"], held["y"])
+                    done = wait_for(phone, lambda i: find(i, "تم", kind="button"), seconds=180)
+                    after = published_files(phone)
+                    new = {name: size for name, size in after.items() if name not in before}
+                    if not done:
+                        issue("A resumed download did not finish", "critical", "no تم after the resume")
+                    elif not any(size == want_slow for size in new.values()):
+                        issue("A resumed file is not the size it should be", "critical",
+                              "expected %d bytes, the new files are %r" % (want_slow, new))
+                    else:
+                        checks.append({"title": "Pause and resume finished the file whole", "severity": "info",
+                                       "screens": ["download-checks"], "detail": "%d bytes" % want_slow})
+
+    # 3. cancel: no file, and the row says so
+    if slow:
+        before = published_files(phone)
+        if start_download(phone, slow):
+            wait_for(phone, lambda i: (percent_of(i) or 0) > 3, seconds=60, every=2.0)
+            stop = find(controls(phone), "إلغاء التحميل", "مسح الصف")
+            if stop is None:
+                issue("A running download offers no cancel", "major", "no إلغاء التحميل button while it ran")
+            else:
+                phone.tap(stop["x"], stop["y"])
+                cancelled = wait_for(phone, lambda i: find(i, "ملغي"), seconds=30)
+                after = published_files(phone)
+                new = [name for name in after if name not in before]
+                if new:
+                    issue("Cancel left a finished file", "critical", "files after the cancel: %r" % new)
+                elif not cancelled:
+                    issue("The app did not say the download was cancelled", "major", "no ملغي on the row")
+                else:
+                    checks.append({"title": "Cancel left no file and said so", "severity": "info",
+                                   "screens": ["download-checks"], "detail": "cancelled"})
+
+    folder = crawler.results / "download-checks"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "checks.json").write_text(json.dumps(checks, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    crawler.issues.extend([c for c in checks if c["severity"] != "info"])
+    crawler.download_checks = checks
+    print("download checks: %d run, %d findings"
+          % (len(checks), len([c for c in checks if c["severity"] != "info"])))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("results")
@@ -456,6 +666,11 @@ def main(argv=None):
     results.mkdir(parents=True, exist_ok=True)
     crawler = Crawler(Phone(args.app_id), results, args.app_id, args.taps, args.minutes, args.depth)
     crawler.run()
+    try:
+        download_checks(crawler)
+    except Exception as error:   # a check that breaks must not lose the map
+        crawler.issues.append({"title": "The download checks could not run", "severity": "major",
+                               "screens": ["download-checks"], "detail": repr(error)})
     summary = crawler.report(args.persona)
     for n in range(1, crawler.starts + 1):
         subprocess.run([sys.executable, "scripts/ecr_trace.py", str(results / f"map-{n:02d}"), "--persona", args.persona,
