@@ -56,11 +56,11 @@
     },
     {
       "id": "link-field",
-      "intent": "She taps the link field.",
+      "intent": "She taps the link field. A point, because the field's placeholder is not in the accessibility tree: the dump shows an empty EditText at [244,301][1000,406].",
       "action": {
         "kind": "tapOn",
         "target": {
-          "text": "https://..."
+          "point": "58%,15%"
         }
       }
     },
