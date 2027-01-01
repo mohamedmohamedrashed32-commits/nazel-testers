@@ -1,0 +1,145 @@
+{
+  "schema": "ecr.trace/0",
+  "id": "nazel-screens-and-link",
+  "adapter": {
+    "id": "mobile-maestro"
+  },
+  "persona": {
+    "id": "layla",
+    "profile": "Pharmacist, 39, reads Arabic, expects every screen to flow right to left.",
+    "goal": "Open the app, reach the three screens, and put a link in the field.",
+    "locale": "ar-EG",
+    "context": {
+      "platform": "android"
+    }
+  },
+  "invariants": [
+    {
+      "id": "no-java-text",
+      "check": {
+        "kind": "notVisible",
+        "target": {
+          "text": "java.lang"
+        }
+      }
+    },
+    {
+      "id": "no-failure-line",
+      "check": {
+        "kind": "notVisible",
+        "target": {
+          "text": "حصل خطأ"
+        }
+      }
+    }
+  ],
+  "steps": [
+    {
+      "id": "open",
+      "intent": "She opens the app.",
+      "action": {
+        "kind": "launchApp",
+        "appId": "com.nazel.downloader",
+        "clearState": true
+      },
+      "checkpoints": [
+        {
+          "id": "download-screen-shown",
+          "check": {
+            "kind": "visible",
+            "target": {
+              "text": "فحص الرابط"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "link-field",
+      "intent": "She taps the link field.",
+      "action": {
+        "kind": "tapOn",
+        "target": {
+          "text": "https://..."
+        }
+      }
+    },
+    {
+      "id": "type-link",
+      "intent": "She pastes a link.",
+      "action": {
+        "kind": "inputText",
+        "text": "https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4"
+      }
+    },
+    {
+      "id": "hide-keyboard",
+      "action": {
+        "kind": "hideKeyboard"
+      }
+    },
+    {
+      "id": "downloads-screen",
+      "intent": "She looks at the downloads screen.",
+      "action": {
+        "kind": "tapOn",
+        "target": {
+          "text": "التنزيلات"
+        }
+      },
+      "checkpoints": [
+        {
+          "id": "empty-downloads",
+          "check": {
+            "kind": "visible",
+            "target": {
+              "text": "الملفات المحفوظة"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "settings-screen",
+      "intent": "She opens the settings.",
+      "action": {
+        "kind": "tapOn",
+        "target": {
+          "text": "الإعدادات"
+        }
+      },
+      "checkpoints": [
+        {
+          "id": "log-share-present",
+          "check": {
+            "kind": "visible",
+            "target": {
+              "text": "مشاركة السجل"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "back-to-download",
+      "intent": "She comes back to the download screen.",
+      "action": {
+        "kind": "tapOn",
+        "target": {
+          "text": "التحميل"
+        }
+      },
+      "checkpoints": [
+        {
+          "id": "scan-button-back",
+          "check": {
+            "kind": "visible",
+            "target": {
+              "text": "فحص الرابط"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
