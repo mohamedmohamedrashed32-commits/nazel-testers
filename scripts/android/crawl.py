@@ -581,6 +581,9 @@ def app_log(phone, folder, name):
     return lines
 
 
+SESSION_COOKIE = "nazel_session"
+
+
 def app_port(phone):
     """The port the app serves its own page on, taken from its own log line.
 
@@ -593,36 +596,70 @@ def app_port(phone):
     return found[-1] if found else ""
 
 
-def app_api(phone, path, port=""):
+def app_token(phone):
+    """The loopback secret, from the app's own private file (a debug build allows it).
+
+    Every /api call needs this cookie: without it the app answers 403 and a check
+    would read that as "no jobs" when it never asked successfully.
+    """
+    value = phone.adb("shell", "run-as", phone.app_id, "cat", "files/session.token", quiet=True).strip()
+    return value if re.fullmatch(r"[A-Za-z0-9_\-]{16,}", value or "") else ""
+
+
+def app_api(phone, path, port="", token=""):
     """One GET against the app's own HTTP API, through adb forward."""
     port = port or app_port(phone)
-    if not port:
-        return None
+    token = token or app_token(phone)
+    if not port or not token:
+        return None, "port=%r token=%s" % (port, "found" if token else "missing")
     phone.adb("forward", "tcp:%s" % port, "tcp:%s" % port, quiet=True)
-    done = subprocess.run(["curl", "-s", "--max-time", "5", "http://127.0.0.1:%s%s" % (port, path)],
-                          cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    done = subprocess.run(["curl", "-s", "--max-time", "5", "-H",
+                           "Cookie: %s=%s" % (SESSION_COOKIE, token),
+                           "http://127.0.0.1:%s%s" % (port, path)],
+                          cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                           check=False, timeout=20)
+    body = done.stdout or ""
     try:
-        return json.loads(done.stdout or "null")
+        return json.loads(body), ""
     except ValueError:
-        return None
+        return None, "curl said %r" % body[:200]
 
 
 def probe(phone, folder, name, port=""):
-    """The app's own account of its jobs, its state and its saved files."""
+    """The app's own account of its jobs, its state and its saved files.
+
+    A probe that fails says so in the file: reading a failed probe as "the app
+    listed no jobs" is exactly the kind of plausible evidence this run is for.
+    """
     folder.mkdir(parents=True, exist_ok=True)
-    out = {}
+    token = app_token(phone)
+    port = port or app_port(phone)
+    out = {"port": port, "token": "found" if token else "missing", "api": {}, "errors": {}}
     for path in ("/api/jobs", "/api/state", "/api/downloads"):
-        out[path] = app_api(phone, path, port)
+        body, error = app_api(phone, path, port, token)
+        out["api"][path] = body
+        if error:
+            out["errors"][path] = error
     (folder / (name + ".api.json")).write_text(
         json.dumps(out, indent=2, ensure_ascii=False)[:200000], encoding="utf-8")
     return out
 
 
 def job_states(probe_result):
-    """The jobs the app says it has, as state words, for a finding's detail."""
-    jobs = ((probe_result or {}).get("/api/jobs") or {}).get("jobs") or []
+    """The jobs the app says it has, or None when the probe could not ask."""
+    jobs = ((probe_result or {}).get("api", {}).get("/api/jobs") or {}).get("jobs")
+    if jobs is None:
+        return None
     return [str(job.get("state")) for job in jobs]
+
+
+def job_words(probe_result):
+    """The job states as a finding can print them, saying so when it could not ask."""
+    states = job_states(probe_result)
+    if states is None:
+        return "the app's own jobs could not be read (%s)" % (
+            (probe_result or {}).get("errors", {}).get("/api/jobs") or "no answer",)
+    return "the app's own jobs said %r" % (states,)
 
 
 def screen_words(phone):
@@ -832,8 +869,8 @@ def download_checks(crawler):
                 app_log(phone, folder, "02-slow-stuck")
                 app = probe(phone, folder, "02-slow-stuck")
                 issue("A slow download never showed progress", "major",
-                      "no percentage between 3%% and 95%%; the screen said %r; the app's own jobs said %r"
-                      % (screen_words(phone), job_states(app)))
+                      "no percentage between 3%% and 95%%; the screen said %r; %s"
+                      % (screen_words(phone), job_words(app)))
             else:
                 # The running job's own pill says إيقاف and pauses it; the row's
                 # percentage is on the downloads screen, not always on a button.
@@ -875,8 +912,8 @@ def download_checks(crawler):
                 app_log(phone, folder, "03-no-cancel")
                 app = probe(phone, folder, "03-no-cancel")
                 issue("A running download offers no cancel", "major",
-                      "no إلغاء التحميل button while it ran; the screen said %r; the app's own jobs said %r"
-                      % (screen_words(phone), job_states(app)))
+                      "no إلغاء التحميل button while it ran; the screen said %r; %s"
+                      % (screen_words(phone), job_words(app)))
             else:
                 phone.tap(stop["x"], stop["y"])
                 cancelled = wait_for(phone, lambda i: find(i, "ملغي"), seconds=30)

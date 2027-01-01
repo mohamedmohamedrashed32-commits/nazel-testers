@@ -217,6 +217,31 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class JobWordsTest(unittest.TestCase):
+    """A finding must never turn a failed probe into "the app had no jobs"."""
+
+    def test_a_running_job_is_named(self):
+        probe = {"api": {"/api/jobs": {"jobs": [{"state": "running"}, {"state": "done"}]}}, "errors": {}}
+        self.assertEqual(crawl.job_states(probe), ["running", "done"])
+        self.assertIn("running", crawl.job_words(probe))
+
+    def test_an_empty_list_is_the_app_saying_it_has_none(self):
+        probe = {"api": {"/api/jobs": {"jobs": []}}, "errors": {}}
+        self.assertEqual(crawl.job_states(probe), [])
+        self.assertIn("[]", crawl.job_words(probe))
+
+    def test_a_probe_that_failed_says_so_instead_of_none(self):
+        probe = {"api": {"/api/jobs": None}, "errors": {"/api/jobs": "curl said ''"}}
+        self.assertIsNone(crawl.job_states(probe))
+        words = crawl.job_words(probe)
+        self.assertIn("could not be read", words)
+        self.assertIn("curl said", words)
+
+    def test_no_probe_at_all_is_not_a_zero(self):
+        self.assertIsNone(crawl.job_states(None))
+        self.assertIn("could not be read", crawl.job_words(None))
+
+
 class OneLineNamesTest(unittest.TestCase):
     def test_a_name_on_two_lines_is_read_on_one_as_maestro_does(self):
         sys.path.insert(0, str(ROOT / "scripts"))
