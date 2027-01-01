@@ -83,8 +83,9 @@ if [ "${DOWNLOAD_CHECKS:-true}" = true ]; then
   adb reverse "tcp:$PORT" "tcp:$PORT" >/dev/null 2>&1 || echo "adb reverse failed: the download checks will fail on cleartext"
   export FIXTURE_URL="http://127.0.0.1:$PORT/clip.mp4"
   export FIXTURE_SLOW_URL="http://127.0.0.1:$PORT/slow.mp4"
-  export FIXTURE_SIZE=$(stat -c %s scripts/android/fixtures/clip.mp4 2>/dev/null || echo 0)
-  export FIXTURE_SLOW_SIZE=$(stat -c %s scripts/android/fixtures/slow.mp4 2>/dev/null || echo 0)
+  FIXTURE_SIZE=$(stat -c %s scripts/android/fixtures/clip.mp4 2>/dev/null || echo 0)
+  FIXTURE_SLOW_SIZE=$(stat -c %s scripts/android/fixtures/slow.mp4 2>/dev/null || echo 0)
+  export FIXTURE_SIZE FIXTURE_SLOW_SIZE
   echo "download fixture on port $PORT: $FIXTURE_URL"
 fi
 cleanup_fixture() { [ -n "$FIXTURE_PID" ] && kill "$FIXTURE_PID" 2>/dev/null; return 0; }

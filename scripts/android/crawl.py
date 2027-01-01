@@ -504,6 +504,27 @@ def wait_for(phone, wanted, seconds=90, every=3.0):
     return None
 
 
+def finished(phone, before, want, seconds=180):
+    """Did a file of exactly this size appear, or does a row say it is done?
+
+    The file on the device is the outcome the user cares about; the row's word is
+    the app's own claim. Either one counts here, and the caller checks the size
+    itself: a check that only looks for a button on one screen fails when the app
+    moves to another screen after finishing.
+    """
+    deadline = time.monotonic() + seconds
+    while True:
+        for name, size in published_files(phone).items():
+            if name not in before and size == want:
+                return True
+        items = controls(phone)
+        if any(re.fullmatch(r"تم", item["text"].strip()) for item in items):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(3)
+
+
 def percent_of(items):
     for item in items:
         match = re.search(r"(\d{1,3})%", item["text"])
@@ -530,14 +551,64 @@ def published_files(phone):
     return sizes
 
 
+def capture(phone, folder, name):
+    """A screenshot and the screen's own words at this step.
+
+    A finding that says "no تم" and nothing else costs a whole emulator run to
+    understand: the picture and the control list are what say why.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    shot = subprocess.run(["adb", "exec-out", "screencap", "-p"], cwd=ROOT, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, check=False, timeout=120)
+    (folder / (name + ".png")).write_bytes(shot.stdout or b"")
+    items = controls(phone)
+    (folder / (name + ".txt")).write_text(
+        "\n".join("%-7s %-4d %-4d %s" % (i["kind"], i["x"], i["y"], i["text"]) for i in items) + "\n",
+        encoding="utf-8")
+    return items
+
+
+def app_log(phone, folder, name):
+    """The app's own log lines, kept beside the picture.
+
+    The app logs its transfer and its class lookup; a stalled download says why
+    there, not on a row that has not changed.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    pid = phone.adb("shell", "pidof", phone.app_id, quiet=True).strip().split()
+    lines = phone.adb("logcat", "-d", "-v", "time", *(("--pid", pid[0]) if pid else ()), quiet=True)
+    (folder / (name + ".log")).write_text(lines, encoding="utf-8")
+    return lines
+
+
+def screen_words(phone):
+    """Every word on the screen now, in order, so a finding carries what the phone showed."""
+    words = [item["text"] for item in controls(phone) if item["text"]]
+    return " | ".join(words[:25])
+
+
+def watch(phone, folder, name, seconds=24, every=2.0):
+    """Sample the screen for a while and keep every sample: the row's own story."""
+    folder.mkdir(parents=True, exist_ok=True)
+    lines, deadline = [], time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        items = controls(phone)
+        lines.append("%4.0fs  %s" % (seconds - max(0.0, deadline - time.monotonic()),
+                                     " | ".join(i["text"] for i in items if i["text"])[:400]))
+        time.sleep(every)
+    (folder / (name + ".txt")).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return lines
+
+
 ROW_BUTTONS = ("تحميل", "استكمال", "إعادة", "تم")
 
 
 def start_download(phone, url):
     """Paste the link, scan it, and press the first download button.
 
-    Returns (pressed, items): items is the screen at the moment it gave up, so the
-    reason the row never appeared is in the finding rather than in a guess.
+    Returns (pressed, items, what): items is the screen at the moment it gave up, so the
+    reason the row never appeared is in the finding rather than in a guess; what is the
+    words on the button that was pressed (or that was already over and was not pressed).
     """
     # The map leaves the app wherever it stopped, usually the downloads tab: come
     # back to the screen with the link field before looking for it.
@@ -553,7 +624,7 @@ def start_download(phone, url):
         items = controls(phone)
         field = link_field(items)
     if field is None:
-        return False, items
+        return False, items, ""
     clear = find(items, "مسح الرابط")
     if clear:
         phone.tap(clear["x"], clear["y"])
@@ -564,7 +635,7 @@ def start_download(phone, url):
     if not any(url[:12] in item["text"] for item in typed):
         # The text did not land: say so with the screen, rather than waiting two
         # minutes for a row that cannot come.
-        return False, typed
+        return False, typed, ""
     scan = find(typed, "فحص الرابط", "بحث")
     if scan is None:
         scan = find(items, "فحص الرابط")
@@ -572,12 +643,12 @@ def start_download(phone, url):
         phone.tap(scan["x"], scan["y"])
     row = wait_for(phone, lambda i: find(i, *ROW_BUTTONS, kind="button"), seconds=120)
     if not row:
-        return False, controls(phone)
+        return False, controls(phone), ""
     if row["text"].startswith(("إعادة", "تم")):
         # The row is already over: the scan worked and the download did not.
-        return True, controls(phone)
+        return True, controls(phone), row["text"] + " (already over, not pressed)"
     phone.tap(row["x"], row["y"])
-    return True, controls(phone)
+    return True, controls(phone), row["text"]
 
 
 def link_field(items):
@@ -611,30 +682,44 @@ def download_checks(crawler):
         return
     phone = crawler.phone
     checks = []
+    folder = crawler.results / "download-checks"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    # A clean app: a row left over from the map would be pressed instead of a new
+    # download, and the check would report the map's leftovers as its own result.
+    phone.restart()
+    wait_for(phone, lambda i: link_field(i) is not None, seconds=90)
+    capture(phone, folder, "00-fresh-start")
 
     def issue(title, severity, detail):
         checks.append({"title": title, "severity": severity, "screens": ["download-checks"], "detail": detail})
 
     def run(url, size, tag):
         before = published_files(phone)
-        pressed, items = start_download(phone, url)
+        pressed, items, what = start_download(phone, url)
         if not pressed:
+            capture(phone, folder, "00-no-row-" + tag)
             issue("A download could not be started", "critical",
                   "%s: no download row appeared; the screen said %r"
                   % (tag, [i["text"] for i in items][:20]))
             return None, before
+        (folder / ("00-pressed-" + tag + ".txt")).write_text("pressed: %s\n" % what, encoding="utf-8")
         return True, before
 
     # 1. a download that finishes
     started, before = run(url, want, "finish")
     if started:
-        done = wait_for(phone, lambda i: find(i, "تم", kind="button"), seconds=180)
+        capture(phone, folder, "01-pressed")
+        watch(phone, folder, "01-watch")
+        done = finished(phone, before, want)
         after = published_files(phone)
         new = {name: size for name, size in after.items() if name not in before}
         if not done:
+            capture(phone, folder, "01-stuck")
+            app_log(phone, folder, "01-stuck")
             issue("A download did not finish", "critical",
-                  "no تم for a %d byte file; the row said %r"
-                  % (want, reason_on_screen(controls(phone))))
+                  "no تم for a %d byte file; the screen said %r"
+                  % (want, screen_words(phone)))
         elif not any(size == want for size in new.values()):
             issue("The finished file is not the size it should be", "critical",
                   "expected %d bytes, the new files are %r" % (want, new))
@@ -645,8 +730,10 @@ def download_checks(crawler):
     # 2. pause, then resume, and the file still finishes whole
     if slow and want_slow:
         before = published_files(phone)
-        pressed, items = start_download(phone, slow)
+        pressed, items, what = start_download(phone, slow)
+        (folder / "02-pressed-resume.txt").write_text("pressed: %s\n" % what, encoding="utf-8")
         if not pressed:
+            capture(phone, folder, "02-no-row-resume")
             issue("A download could not be started", "critical",
                   "resume: no download row appeared; the screen said %r"
                   % ([i["text"] for i in items][:20],))
@@ -654,7 +741,10 @@ def download_checks(crawler):
             part = wait_for(phone, lambda i: (percent_of(i) or 0) > 3 and (percent_of(i) or 100) < 95,
                             seconds=90, every=2.0)
             if not part:
-                issue("A slow download never showed progress", "major", "no percentage between 3% and 95%")
+                capture(phone, folder, "02-slow-stuck")
+                app_log(phone, folder, "02-slow-stuck")
+                issue("A slow download never showed progress", "major",
+                      "no percentage between 3%% and 95%%; the screen said %r" % (screen_words(phone),))
             else:
                 go = find(controls(phone), kind="button")
                 paused = None
@@ -668,7 +758,7 @@ def download_checks(crawler):
                     issue("A running download did not pause", "major", "no استكمال button after the pause")
                 else:
                     phone.tap(held["x"], held["y"])
-                    done = wait_for(phone, lambda i: find(i, "تم", kind="button"), seconds=180)
+                    done = finished(phone, before, want_slow)
                     after = published_files(phone)
                     new = {name: size for name, size in after.items() if name not in before}
                     if not done:
@@ -683,12 +773,16 @@ def download_checks(crawler):
     # 3. cancel: no file, and the row says so
     if slow:
         before = published_files(phone)
-        pressed, items = start_download(phone, slow)
+        pressed, items, what = start_download(phone, slow)
+        (folder / "03-pressed-cancel.txt").write_text("pressed: %s\n" % what, encoding="utf-8")
         if pressed:
             wait_for(phone, lambda i: (percent_of(i) or 0) > 3, seconds=60, every=2.0)
             stop = find(controls(phone), "إلغاء التحميل", "مسح الصف")
             if stop is None:
-                issue("A running download offers no cancel", "major", "no إلغاء التحميل button while it ran")
+                capture(phone, folder, "03-no-cancel")
+                app_log(phone, folder, "03-no-cancel")
+                issue("A running download offers no cancel", "major",
+                      "no إلغاء التحميل button while it ran; the screen said %r" % (screen_words(phone),))
             else:
                 phone.tap(stop["x"], stop["y"])
                 cancelled = wait_for(phone, lambda i: find(i, "ملغي"), seconds=30)
@@ -702,7 +796,6 @@ def download_checks(crawler):
                     checks.append({"title": "Cancel left no file and said so", "severity": "info",
                                    "screens": ["download-checks"], "detail": "cancelled"})
 
-    folder = crawler.results / "download-checks"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "checks.json").write_text(json.dumps(checks, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     crawler.issues.extend([c for c in checks if c["severity"] != "info"])
