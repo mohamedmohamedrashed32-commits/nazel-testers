@@ -17,26 +17,37 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-SIZE = 4 * 1024 * 1024
-SLOW_SIZE = 2 * 1024 * 1024
-SLOW_RATE = 160 * 1024          # bytes a second: a couple of seconds to pause in
-CHUNK = 16 * 1024
+HERE = Path(__file__).resolve().parent / "fixtures"
+# The fixtures are real media, not a byte pattern: the app checks what it received
+# is video, and a pattern file fails with "not valid video or audio" after the
+# transfer has already worked, which hides the thing under test.
+NAMES = ("clip.mp4", "slow.mp4")
+SLOW_RATE = 4 * 1024            # bytes a second: a few seconds to pause or cancel inside
+CHUNK = 4 * 1024
 
-FILES = {"clip.mp4": SIZE, "slow.mp4": SLOW_SIZE}
+
+def sizes():
+    """The exact size of each fixture, so the check compares against the real file."""
+    return {name: (HERE / name).stat().st_size for name in NAMES}
 
 
-def payload(size):
-    """The bytes of one fixture: a pattern, so a wrong offset shows up as wrong bytes."""
-    block = bytes(range(256))
-    return (block * (size // len(block) + 1))[:size]
+SIZE = sizes()["clip.mp4"]
+SLOW_SIZE = sizes()["slow.mp4"]
+FILES = sizes()
+
+
+def payload(size=None):
+    """The bytes of the fast fixture, as one blob the handler slices per range."""
+    return (HERE / "clip.mp4").read_bytes()
 
 
 def make(folder):
+    """Copy the fixtures where the server serves them from."""
     folder.mkdir(parents=True, exist_ok=True)
-    for name, size in FILES.items():
-        path = folder / name
-        if not path.exists() or path.stat().st_size != size:
-            path.write_bytes(payload(size))
+    for name in NAMES:
+        target = folder / name
+        if not target.exists() or target.stat().st_size != (HERE / name).stat().st_size:
+            target.write_bytes((HERE / name).read_bytes())
     return folder
 
 
