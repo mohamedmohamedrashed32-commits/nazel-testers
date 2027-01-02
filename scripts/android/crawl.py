@@ -593,15 +593,25 @@ def app_port(phone):
     lets the checks ask the app what it thinks it is doing, instead of inferring
     it from a page that may not have redrawn.
     """
-    # The app's own log file first: `adb logcat -c` at launch wipes the line that
-    # names the port, and an empty port turned the whole probe into silence.
+    # The app's own port file first: it writes files/port.txt and keeps its mtime
+    # fresh, and ShareActivity reads the same file. This is the contract.
+    written = phone.adb("shell", "run-as", phone.app_id, "cat", "files/port.txt",
+                        quiet=True).strip()
+    if re.fullmatch(r"[1-9]\d{3,4}", written or ""):
+        return written
+    # Then the log. A "port=0" line (logged before the socket is bound) used to win
+    # as the last match and every /api call went to port 0, which reads exactly like
+    # "the app has no jobs and no saved files".
     lines = app_log_text(phone)
-    found = re.findall(r"service-answered[^\n]*?port=(\d+)", lines)
+    found = [port for port in re.findall(r"service-answered[^\n]*?port=(\d+)", lines)
+             if int(port) > 1024]
     if not found:
-        found = re.findall(r"127\.0\.0\.1:(\d{4,5})/boot", lines)
+        found = [port for port in re.findall(r"127\.0\.0\.1:(\d{4,5})/boot", lines)
+                 if int(port) > 1024]
     if not found:
         dump = phone.adb("logcat", "-d", "-v", "brief", quiet=True)
-        found = re.findall(r"service-answered[^\n]*?port=(\d+)", dump)
+        found = [port for port in re.findall(r"service-answered[^\n]*?port=(\d+)", dump)
+                 if int(port) > 1024]
     return found[-1] if found else ""
 
 
