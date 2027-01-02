@@ -560,8 +560,12 @@ def on_disk(phone, names):
     """
     found = {}
     for name in names:
-        listing = phone.adb("shell", "find", "/sdcard/Download", "-name", name,
-                            "-exec", "stat", "-c", "%s", "{}", ";", quiet=True)
+        if not re.fullmatch(r"[\w.\- ]+", name):
+            continue
+        # One shell string: the trailing escaped ; belongs to find, not to the
+        # device shell, and passing it as its own argv made find fail outright.
+        listing = phone.adb("shell", "find /sdcard/Download -name '%s' -exec stat -c %%s {} \\;"
+                            % name, quiet=True)
         sizes = [int(value) for value in re.findall(r"^\s*(\d+)\s*$", listing, re.M)]
         if sizes:
             found[name] = max(sizes)
