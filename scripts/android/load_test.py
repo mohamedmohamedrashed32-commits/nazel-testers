@@ -75,6 +75,10 @@ def files_now(phone):
     return crawl.published_files(phone)
 
 
+def on_disk(phone, names):
+    return crawl.on_disk(phone, names) if names else {}
+
+
 def jobs_now(phone, port, token, note=None):
     """The app's own job list, and why it is empty when it is."""
     body, why = crawl.app_api(phone, "/api/jobs", port, token)
@@ -166,6 +170,7 @@ def watch(phone, folder, names, want, seconds, port, token, tag):
             "jobs": [(j.get("title"), j.get("state"), j.get("percent")) for j in jobs],
             "running": len(running),
             "files": {name: size for name, size in now.items() if name in names},
+            "disk": on_disk(phone, [n for n in names if n in now]),
             "free": free,
             "alive": was_alive,
             "port": live_port,

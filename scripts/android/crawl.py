@@ -551,6 +551,23 @@ def published_files(phone):
     return sizes
 
 
+def on_disk(phone, names):
+    """name -> bytes actually on the shared volume, straight from the filesystem.
+
+    MediaStore's _size is what the index believes, and it can lag a file written
+    through a descriptor. A run that reports "the published file is 2 MB" has to
+    say whether the bytes are missing or the index is stale.
+    """
+    found = {}
+    for name in names:
+        listing = phone.adb("shell", "find", "/sdcard/Download", "-name", name,
+                            "-exec", "stat", "-c", "%s", "{}", ";", quiet=True)
+        sizes = [int(value) for value in re.findall(r"^\s*(\d+)\s*$", listing, re.M)]
+        if sizes:
+            found[name] = max(sizes)
+    return found
+
+
 def capture(phone, folder, name):
     """A screenshot and the screen's own words at this step.
 
