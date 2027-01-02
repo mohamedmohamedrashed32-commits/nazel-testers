@@ -138,6 +138,40 @@ def start(phone, url, folder, tag):
     return True
 
 
+def queue_links(phone, urls):
+    """Type and scan every link first, so the presses can follow back to back.
+
+    Pressing one link at a time meant the first file had already finished before
+    the second was pressed, so the run could never show two transfers alive at
+    once - the parallel question was answered by the harness, not by the app.
+    """
+    for url in urls:
+        if not crawl.back_to_link(phone):
+            return False
+        landed, _items, _why = crawl.type_link(phone, url)
+        if not landed:
+            return False
+        scan = crawl.find(crawl.controls(phone), "فحص الرابط", "بحث")
+        if scan:
+            phone.tap(scan["x"], scan["y"])
+        crawl.wait_for(phone, lambda i, u=url: crawl.row_pill(i, u), seconds=180)
+    return True
+
+
+def press_rows(phone, urls, folder):
+    """Press every queued row without waiting for the one before it."""
+    pressed = []
+    for url in urls:
+        row = crawl.wait_for(phone, lambda i, u=url: crawl.row_pill(i, u), seconds=60)
+        if row is None:
+            pressed.append((url.rsplit("/", 1)[-1], False))
+            continue
+        phone.tap(row["x"], row["y"])
+        pressed.append((url.rsplit("/", 1)[-1], True))
+        time.sleep(0.4)
+    return pressed
+
+
 def watch(phone, folder, names, want, seconds, port, token, tag):
     """Poll the app and the device until every wanted file is in MediaStore."""
     began = time.monotonic()
@@ -337,13 +371,19 @@ def main(argv=None):
         sampler = Sampler(phone, "", crawl.app_token(phone), wanted_names)
         sampler.start()
         try:
-            for name in wanted_names:
-                try:
-                    pressed.append((name, start(phone, base + "/" + name, results,
-                                                "many-" + name)))
-                except Exception as error:
-                    report.setdefault("many_errors", []).append([name, repr(error)])
-                    pressed.append((name, False))
+            urls = [base + "/" + name for name in wanted_names]
+            queued = queue_links(phone, urls)
+            report["many_queued"] = queued
+            if queued:
+                pressed = press_rows(phone, urls, results)
+            else:
+                for name in wanted_names:
+                    try:
+                        pressed.append((name, start(phone, base + "/" + name, results,
+                                                    "many-" + name)))
+                    except Exception as error:
+                        report.setdefault("many_errors", []).append([name, repr(error)])
+                        pressed.append((name, False))
         finally:
             parallel_while_pressing = sampler.stop()
         wanted = {name: names[name] for name, ok in pressed if ok}
