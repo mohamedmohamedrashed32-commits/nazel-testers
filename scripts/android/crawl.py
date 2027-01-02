@@ -577,7 +577,9 @@ def app_log(phone, folder, name):
     folder.mkdir(parents=True, exist_ok=True)
     pid = phone.adb("shell", "pidof", phone.app_id, quiet=True).strip().split()
     lines = phone.adb("logcat", "-d", "-v", "time", *(("--pid", pid[0]) if pid else ()), quiet=True)
-    (folder / (name + ".log")).write_text(lines, encoding="utf-8")
+    own = app_log_text(phone)
+    (folder / (name + ".log")).write_text(lines + "\n\n===== the app's own log =====\n" + own,
+                                          encoding="utf-8")
     return lines
 
 
@@ -591,13 +593,26 @@ def app_port(phone):
     lets the checks ask the app what it thinks it is doing, instead of inferring
     it from a page that may not have redrawn.
     """
-    # The whole dump, not `-s python`: a tag filter that matches nothing reads as
-    # "the app has no port", and an empty port turned the probe into silence.
-    lines = phone.adb("logcat", "-d", "-v", "brief", quiet=True)
+    # The app's own log file first: `adb logcat -c` at launch wipes the line that
+    # names the port, and an empty port turned the whole probe into silence.
+    lines = app_log_text(phone)
     found = re.findall(r"service-answered[^\n]*?port=(\d+)", lines)
     if not found:
         found = re.findall(r"127\.0\.0\.1:(\d{4,5})/boot", lines)
+    if not found:
+        dump = phone.adb("logcat", "-d", "-v", "brief", quiet=True)
+        found = re.findall(r"service-answered[^\n]*?port=(\d+)", dump)
     return found[-1] if found else ""
+
+
+def app_log_text(phone, lines=2000):
+    """The app's own log file, which survives a logcat clear and carries its reasons."""
+    text = ""
+    for name in ("nazel.log.1", "nazel.log"):
+        part = phone.adb("shell", "run-as", phone.app_id, "cat", "files/" + name, quiet=True)
+        if part:
+            text += part
+    return "\n".join(text.splitlines()[-lines:])
 
 
 def app_token(phone):
