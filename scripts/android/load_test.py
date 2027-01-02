@@ -144,8 +144,11 @@ def watch(phone, folder, names, want, seconds, port, token, tag):
     note, was_alive, crash_kept, dead_since = [], True, False, 0.0
     while time.monotonic() - began < seconds:
         now = files_now(phone)
-        jobs = jobs_now(phone, port, token, note)
-        state = state_now(phone, port, token, note)
+        # Resolved per sample: the app may not have written its port file when the
+        # run started, and a port captured once as "" silenced the whole run.
+        live_port = port or crawl.app_port(phone)
+        jobs = jobs_now(phone, live_port, token, note)
+        state = state_now(phone, live_port, token, note)
         free = disk_free(phone)
         used = disk_used(phone)
         if used:
@@ -165,6 +168,7 @@ def watch(phone, folder, names, want, seconds, port, token, tag):
             "files": {name: size for name, size in now.items() if name in names},
             "free": free,
             "alive": was_alive,
+            "port": live_port,
         })
         for name in names:
             if name not in done_at and now.get(name) == want[name]:
@@ -221,9 +225,14 @@ def main(argv=None):
     phone = crawl.Phone(args.app_id)
     phone.adb("reverse", "tcp:%d" % port, "tcp:%d" % port, quiet=True)
     base = "http://127.0.0.1:%d" % port      # the fixture server, not the app
+    # Wait for the app to be up before the first press: a fresh install answers the
+    # first launch slowly, and the first run pressed into a page that was not there.
+    ready = crawl.wait_for(phone, lambda i: crawl.find(i, "نزّل الفيديو أو الصوت") is not None,
+                           seconds=120)
     app_port = crawl.app_port(phone)
-    print("fixture on %s, the app answers on %r, token %s" % (
-        base, app_port, "found" if crawl.app_token(phone) else "missing"), flush=True)
+    print("fixture on %s, the app answers on %r, token %s, ready %s" % (
+        base, app_port, "found" if crawl.app_token(phone) else "missing",
+        bool(ready)), flush=True)
 
     free_before = disk_free(phone)
     report = {"size": big, "parts": parts, "free_before": free_before,
@@ -235,7 +244,7 @@ def main(argv=None):
     before = files_now(phone)
     if start(phone, base + "/load-big.mp4", results, "big"):
         big_watch = watch(phone, results, ["load-big.mp4"], {"load-big.mp4": big},
-                          args.seconds, crawl.app_port(phone), crawl.app_token(phone), "big")
+                          args.seconds, "", crawl.app_token(phone), "big")
         after = files_now(phone)
         report["tests"]["one_big"] = dict(
             big_watch,
@@ -261,7 +270,7 @@ def main(argv=None):
     wanted = {name: names[name] for name, ok in pressed if ok}
     if wanted:
         many_watch = watch(phone, results, list(wanted), wanted, args.seconds,
-                           crawl.app_port(phone), crawl.app_token(phone), "many")
+                           "", crawl.app_token(phone), "many")
         after = files_now(phone)
         report["tests"]["many"] = dict(
             many_watch,
