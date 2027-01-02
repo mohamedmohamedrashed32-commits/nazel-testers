@@ -291,6 +291,13 @@ def main(argv=None):
         the truncated-file question."""
         report["disk_at_end"] = crawl.on_disk(phone, list(names))
         report["media_at_end"] = files_now(phone)
+        # The app's own log every time, not only when it dies: a job that ends
+        # "failed" while its file is complete explains itself there and nowhere
+        # else, and that run had no log to read.
+        try:
+            crawl.app_log(phone, results, "end")
+        except Exception as error:
+            print("could not read the app log: %r" % (error,), flush=True)
         (results / "load.json").write_text(
             json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
