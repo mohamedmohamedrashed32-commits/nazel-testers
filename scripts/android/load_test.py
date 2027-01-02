@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""Load test: how the app behaves with big files and several at once.
+
+Two measurements on the emulator, against the local fixture server over adb reverse:
+
+  1. one large file, pressed once: wall clock from the press to the file being in
+     MediaStore, the average rate, whether progress ever showed, whether the app
+     stayed alive, peak disk use and the final size;
+  2. several files pressed together: total wall clock, each file's own time, how
+     many actually ran at once (the app's own /api/jobs, sampled), and any refusal.
+
+The speed measured is loopback on a runner: it says the app is stable and finishes
+the file, not what the user's own network will do.
+
+Usage: python3 scripts/android/load_test.py <results dir> --app-id <package>
+       [--size 1G] [--parts 250M,250M,250M,250M]
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+sys.path.insert(0, str(HERE))
+import crawl                      # noqa: E402
+import fixture_download           # noqa: E402
+
+MEDIA = ("content://media/external/video/media", "content://media/external/audio/media")
+HEAD_BYTES = 262144               # a real mp4 header, then zeros: still valid media
+
+
+def size_of(text):
+    """'1G' -> 1024**3; '250M' -> 250 * 1024**2."""
+    text = str(text).strip().upper()
+    scale = {"K": 1024, "M": 1024 ** 2, "G": 1024 ** 3}
+    if text and text[-1] in scale:
+        return int(float(text[:-1]) * scale[text[-1]])
+    return int(text)
+
+
+def make_file(path, size):
+    """A media file of exactly this size: the fixture's own header, then zeros."""
+    if path.exists() and path.stat().st_size == size:
+        return path
+    header = (HERE / "fixtures" / "clip.mp4").read_bytes()[:HEAD_BYTES]
+    with path.open("wb") as stream:
+        stream.write(header)
+        stream.truncate(size)     # sparse: written in a moment, read back as zeros
+    return path
+
+
+def disk_free(phone):
+    """Bytes free on the volume the app downloads into."""
+    text = phone.adb("shell", "df", "-k", "/data", quiet=True)
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[3].isdigit():
+            return int(parts[3]) * 1024
+    return None
+
+
+def disk_used(phone):
+    text = phone.adb("shell", "du", "-sk", "/data/data/" + phone.app_id, quiet=True)
+    parts = text.split()
+    return int(parts[0]) * 1024 if parts and parts[0].isdigit() else None
+
+
+def files_now(phone):
+    return crawl.published_files(phone)
+
+
+def jobs_now(phone, port, token):
+    body, _ = crawl.app_api(phone, "/api/jobs", port, token)
+    return ((body or {}).get("jobs") or []) if body else []
+
+
+def state_now(phone, port, token):
+    body, _ = crawl.app_api(phone, "/api/state", port, token)
+    return body or {}
+
+
+def shot(phone, folder, name):
+    folder.mkdir(parents=True, exist_ok=True)
+    done = subprocess.run(["adb", "exec-out", "screencap", "-p"], cwd=ROOT, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, check=False, timeout=60)
+    (folder / (name + ".png")).write_bytes(done.stdout or b"")
+
+
+def alive(phone):
+    return bool(phone.adb("shell", "pidof", phone.app_id, quiet=True).strip())
+
+
+def start(phone, url, folder, tag):
+    """Get the link onto the screen and press download. Returns True when pressed."""
+    if not crawl.back_to_link(phone):
+        shot(phone, folder, tag + "-no-link-screen")
+        return False
+    landed, items, why = crawl.type_link(phone, url)
+    if not landed:
+        shot(phone, folder, tag + "-link-not-typed")
+        return False
+    scan = crawl.find(crawl.controls(phone), "فحص الرابط", "بحث")
+    if scan:
+        phone.tap(scan["x"], scan["y"])
+    row = crawl.wait_for(phone, lambda i: crawl.row_pill(i, url), seconds=180)
+    if row is None:
+        shot(phone, folder, tag + "-no-row")
+        return False
+    phone.tap(row["x"], row["y"])
+    return True
+
+
+def watch(phone, folder, names, want, seconds, port, token, tag):
+    """Poll the app and the device until every wanted file is in MediaStore."""
+    began = time.monotonic()
+    samples, done_at, peak_free, peak_app = [], {}, None, 0
+    free = disk_free(phone)
+    if free is not None:
+        peak_free = free
+    while time.monotonic() - began < seconds:
+        now = files_now(phone)
+        jobs = jobs_now(phone, port, token)
+        state = state_now(phone, port, token)
+        free = disk_free(phone)
+        used = disk_used(phone)
+        if used:
+            peak_app = max(peak_app, used)
+        if free is not None:
+            peak_free = min(peak_free if peak_free is not None else free, free)
+        running = [j for j in jobs if j.get("state") == "running"]
+        samples.append({
+            "t": round(time.monotonic() - began, 1),
+            "progress": state.get("progress"),
+            "jobs": [(j.get("title"), j.get("state"), j.get("percent")) for j in jobs],
+            "running": len(running),
+            "files": {name: size for name, size in now.items() if name in names},
+            "free": free,
+            "alive": alive(phone),
+        })
+        for name in names:
+            if name not in done_at and now.get(name) == want[name]:
+                done_at[name] = round(time.monotonic() - began, 1)
+        if len(done_at) == len(names):
+            break
+        if len(samples) % 5 == 0:
+            shot(phone, folder, "%s-%02d" % (tag, len(samples)))
+        time.sleep(3)
+    shot(phone, folder, tag + "-end")
+    return {"samples": samples, "done_at": done_at, "seconds": round(time.monotonic() - began, 1),
+            "peak_free": peak_free, "peak_app_bytes": peak_app}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("results")
+    parser.add_argument("--app-id", required=True)
+    parser.add_argument("--size", default="1G")
+    parser.add_argument("--parts", default="250M,250M,250M,250M")
+    parser.add_argument("--seconds", type=float, default=1200)
+    args = parser.parse_args(argv)
+
+    results = Path(args.results) / "load"
+    folder = results / "fixtures"
+    folder.mkdir(parents=True, exist_ok=True)
+    big = size_of(args.size)
+    parts = [size_of(part) for part in args.parts.split(",") if part.strip()]
+
+    names = {"load-big.mp4": big}
+    for index, part in enumerate(parts):
+        names["load-%d.mp4" % (index + 1)] = part
+    for name, size in names.items():
+        make_file(folder / name, size)
+
+    server = fixture_download.ThreadingHTTPServer(("127.0.0.1", 0), fixture_download.Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    phone = crawl.Phone(args.app_id)
+    phone.adb("reverse", "tcp:%d" % port, "tcp:%d" % port, quiet=True)
+    base = "http://127.0.0.1:%d" % port
+
+    free_before = disk_free(phone)
+    report = {"size": big, "parts": parts, "free_before": free_before,
+              "ceiling": "the emulator's own /data", "tests": {}}
+    print("fixture on %s, free before: %s" % (base, free_before), flush=True)
+
+    # 1. one big file
+    before = files_now(phone)
+    if start(phone, base + "/load-big.mp4", results, "big"):
+        big_watch = watch(phone, results, ["load-big.mp4"], {"load-big.mp4": big},
+                          args.seconds, port, crawl.app_token(phone), "big")
+        after = files_now(phone)
+        report["tests"]["one_big"] = dict(
+            big_watch,
+            file_size=after.get("load-big.mp4"),
+            started_from={k: v for k, v in before.items() if k == "load-big.mp4"},
+            mb_per_second=(round(big / (1024 ** 2) / big_watch["seconds"], 2)
+                           if big_watch["seconds"] else None),
+            progress_seen=any((s["progress"] or 0) > 0 for s in big_watch["samples"]),
+            stayed_alive=all(s["alive"] for s in big_watch["samples"]),
+        )
+        print("one big: %s" % json.dumps({k: report["tests"]["one_big"][k] for k in
+              ("seconds", "done_at", "mb_per_second", "progress_seen", "stayed_alive",
+               "file_size", "peak_free")}), flush=True)
+    else:
+        report["tests"]["one_big"] = {"refused": True,
+                                      "note": "the app or the harness never started the download"}
+
+    # 2. several at once
+    before = files_now(phone)
+    pressed = []
+    for name in ["load-%d.mp4" % (i + 1) for i in range(len(parts))]:
+        pressed.append((name, start(phone, base + "/" + name, results, "many-" + name)))
+    wanted = {name: names[name] for name, ok in pressed if ok}
+    if wanted:
+        many_watch = watch(phone, results, list(wanted), wanted, args.seconds, port,
+                           crawl.app_token(phone), "many")
+        after = files_now(phone)
+        report["tests"]["many"] = dict(
+            many_watch,
+            pressed=pressed,
+            sizes={name: after.get(name) for name in wanted},
+            max_running=max((s["running"] for s in many_watch["samples"]), default=0),
+            stayed_alive=all(s["alive"] for s in many_watch["samples"]),
+        )
+        print("many: %s" % json.dumps({k: report["tests"]["many"][k] for k in
+              ("seconds", "done_at", "max_running", "stayed_alive", "sizes")}), flush=True)
+    else:
+        report["tests"]["many"] = {"refused": True, "pressed": pressed}
+
+    report["free_after"] = disk_free(phone)
+    (results / "load.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
+                                       encoding="utf-8")
+    server.shutdown()
+    print("load test done: %s" % (results / "load.json"), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

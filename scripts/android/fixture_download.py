@@ -39,20 +39,30 @@ def sizes():
 SIZE = sizes()["clip.mp4"]
 SLOW_SIZE = sizes()["slow.mp4"]
 FILES = sizes()
+EXTRA = {}                      # other files in the serving folder, by name
 
 
-def payload(size=None):
-    """The bytes of the fast fixture, as one blob the handler slices per range."""
-    return (HERE / "clip.mp4").read_bytes()
+def source(name):
+    """Where the bytes for this name live: a known fixture, or a file put in the folder."""
+    if name in NAMES:
+        return HERE / name
+    return EXTRA.get(name)
 
 
 def make(folder):
-    """Copy the fixtures where the server serves them from."""
+    """Copy the fixtures where the server serves them from.
+
+    Anything else already in that folder is served too, by name: the load test puts
+    a 1 GB file there and does not want it in the repository.
+    """
     folder.mkdir(parents=True, exist_ok=True)
     for name in NAMES:
         target = folder / name
         if not target.exists() or target.stat().st_size != (HERE / name).stat().st_size:
             target.write_bytes((HERE / name).read_bytes())
+    for extra in folder.iterdir():
+        if extra.is_file() and extra.name not in NAMES:
+            EXTRA[extra.name] = extra
     return folder
 
 
@@ -70,7 +80,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def serve(self, head=False):
         name = self.path.split("?")[0].lstrip("/")
-        size = FILES.get(name)
+        path = source(name)
+        size = path.stat().st_size if path is not None else None
         if size is None:
             self.send_response(404)
             self.send_header("Content-Length", "0")
@@ -104,21 +115,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if head:
             return
-        data = payload(size)
         sent = 0
         began = time.monotonic()
         try:
             piece_size = CHUNK_SLOW if slow else CHUNK
-            while sent < length:
-                piece = data[start + sent:start + sent + min(piece_size, length - sent)]
-                self.wfile.write(piece)
-                sent += len(piece)
-                if slow:
+            with path.open("rb") as stream:      # streamed, so a 1 GB file is not held in memory
+                stream.seek(start)
+                while sent < length:
+                    piece = stream.read(min(piece_size, length - sent))
+                    if not piece:
+                        break
+                    self.wfile.write(piece)
+                    sent += len(piece)
+                    if slow:
                     # Wait out the rate with no ceiling: a capped sleep turns the slow
                     # file into a fast one, and then pause and cancel have no window.
-                    behind = sent / SLOW_RATE - (time.monotonic() - began)
-                    if behind > 0:
-                        time.sleep(behind)
+                        behind = sent / SLOW_RATE - (time.monotonic() - began)
+                        if behind > 0:
+                            time.sleep(behind)
         except (BrokenPipeError, ConnectionResetError):
             pass                               # the app cancelled or went away
 

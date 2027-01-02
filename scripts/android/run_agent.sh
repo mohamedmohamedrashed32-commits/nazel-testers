@@ -67,6 +67,9 @@ python3 scripts/fixtures.py state --app-id "$APP_ID" --platform android || exit 
 # from the emulator as 10.0.2.2. Without it the robot only maps screens, and an app whose transfer
 # dies the moment a download starts passes every run (which is how one reached the user's phone).
 FIXTURE_PID=""
+if [ "${PERSONA:-}" = load ]; then
+  DOWNLOAD_CHECKS=false      # the load test runs its own fixture and its own server
+fi
 if [ "${DOWNLOAD_CHECKS:-true}" = true ]; then
   python3 scripts/android/fixture_download.py results/fixture-download 8123 >/tmp/fixture-download.port 2>/tmp/fixture-download.log &
   FIXTURE_PID=$!
@@ -94,6 +97,13 @@ cleanup_fixture() { [ -n "$FIXTURE_PID" ] && kill "$FIXTURE_PID" 2>/dev/null; re
 trap cleanup_fixture EXIT
 adb shell monkey -p "$APP_ID" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
 adb logcat -c; sleep 5
+# A load test is its own run: big files, several at once, numbers written to load.json
+if [ "${PERSONA:-}" = load ]; then
+  python3 scripts/android/load_test.py "results/$PERSONA" --app-id "$APP_ID" \
+    --size "${LOAD_SIZE:-1G}" --parts "${LOAD_PARTS:-250M,250M,250M,250M}" \
+    --seconds "${LOAD_SECONDS:-1200}"
+  exit $?
+fi
 [ -n "${REPLAY_TRACES:-}" ] || python3 scripts/fixtures.py start --app-id "$APP_ID" --platform android
 # map=changes: what changed since the kept map of this app, with no model. The robot maps the app
 # (scripts/android/crawl.py), scripts/map_diff.py compares it with traces/<app>/map.json, then the
