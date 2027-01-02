@@ -157,8 +157,12 @@ def main(argv=None):
         first = screen(phone, folder, "share-01-immediately")
         time.sleep(1.5)
         second = screen(phone, folder, "share-02-after-a-second")
-        report["steps"].append({"step": "share", "answer": answer, "immediately": first,
-                                "after": second})
+        # The app's own log carries the exception behind a refused share: the
+        # endpoint answers with one Arabic sentence for every reason.
+        crawl.app_log(phone, folder, "share-log")
+        report["steps"].append({"step": "share", "answer": answer, "record": {
+            k: record.get(k) for k in ("id", "file_name", "uri", "path", "mime", "size", "missing")},
+            "immediately": first, "after": second})
         phone.back()
 
         foreground(phone)
@@ -234,8 +238,18 @@ def main(argv=None):
         first = screen(phone, folder, "send-01-immediately")
         time.sleep(2.0)
         second = screen(phone, folder, "send-02-after")
+        # The sheet scrolls: every target has to be looked at before saying the app
+        # is not offered.
+        targets = []
+        for attempt in range(5):
+            targets += [i["text"] for i in crawl.controls(phone) if i["text"]]
+            phone.adb("shell", "input", "swipe", "540", "1500", "540", "700", "300", quiet=True)
+            time.sleep(1.2)
+        scrolled = screen(phone, folder, "send-03-scrolled")
         report["steps"].append({"step": "send-into-app", "uri": uri, "immediately": first,
-                                "after": second})
+                                "after": second, "scrolled": scrolled,
+                                "targets": sorted(set(targets))[:60],
+                                "nazel_offered": any("Nazel" in t for t in targets)})
     else:
         report["steps"].append({"step": "send-into-app", "error": "no media uri for clip.mp4"})
 
