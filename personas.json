@@ -639,5 +639,23 @@
       "font_scale": 1.0,
       "theme": "dark"
     }
+  },
+  {
+    "id": "load100",
+    "platform": "android",
+    "profile": "A load test, not a person: four 100 MB files at the same time.",
+    "goal": "Start four 100 MB downloads together and record what each one really produced.",
+    "locale": "en-GB",
+    "geo": [
+      51.5072,
+      -0.1276
+    ],
+    "device": {
+      "name": "Pixel 6, Android 13",
+      "profile": "pixel_6",
+      "android_api": 33,
+      "font_scale": 1.0,
+      "theme": "dark"
+    }
   }
 ]

@@ -98,6 +98,13 @@ trap cleanup_fixture EXIT
 adb shell monkey -p "$APP_ID" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1
 adb logcat -c; sleep 5
 # A load test is its own run: big files, several at once, numbers written to load.json
+if [ "${PERSONA:-}" = load100 ]; then
+  # The parallel case on its own, at the size he asked for: four 100 MB files and
+  # no big file first.
+  python3 scripts/android/load_test.py "results/$PERSONA" --app-id "$APP_ID" \
+    --size 0 --parts "${LOAD_PARTS:-100M,100M,100M,100M}" --seconds "${LOAD_SECONDS:-900}"
+  exit $?
+fi
 if [ "${PERSONA:-}" = load ]; then
   python3 scripts/android/load_test.py "results/$PERSONA" --app-id "$APP_ID" \
     --size "${LOAD_SIZE:-1G}" --parts "${LOAD_PARTS:-250M,250M,250M,250M}" \

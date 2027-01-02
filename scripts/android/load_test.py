@@ -216,7 +216,7 @@ def main(argv=None):
     big = size_of(args.size)
     parts = [size_of(part) for part in args.parts.split(",") if part.strip()]
 
-    names = {"load-big.mp4": big}
+    names = {} if big <= 0 else {"load-big.mp4": big}
     for index, part in enumerate(parts):
         names["load-%d.mp4" % (index + 1)] = part
     for name, size in names.items():
@@ -255,10 +255,10 @@ def main(argv=None):
             json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     try:
-        # 1. one big file
+        # 1. one big file, when there is one: the parallel-only run passes 0
         before = files_now(phone)
         try:
-            started = start(phone, base + "/load-big.mp4", results, "big")
+            started = big > 0 and start(phone, base + "/load-big.mp4", results, "big")
         except Exception as error:
             report["tests"]["one_big"] = {"error": repr(error), "disk": crawl.on_disk(
                 phone, ["load-big.mp4"])}
