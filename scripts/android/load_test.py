@@ -179,6 +179,7 @@ def main(argv=None):
         names["load-%d.mp4" % (index + 1)] = part
     for name, size in names.items():
         make_file(folder / name, size)
+    fixture_download.make(folder)     # registers them with the server: without it, 404
 
     server = fixture_download.ThreadingHTTPServer(("127.0.0.1", 0), fixture_download.Handler)
     server.daemon_threads = True
