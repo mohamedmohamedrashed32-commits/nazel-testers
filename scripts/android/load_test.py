@@ -220,10 +220,14 @@ def main(argv=None):
     port = server.server_address[1]
     phone = crawl.Phone(args.app_id)
     phone.adb("reverse", "tcp:%d" % port, "tcp:%d" % port, quiet=True)
-    base = "http://127.0.0.1:%d" % port
+    base = "http://127.0.0.1:%d" % port      # the fixture server, not the app
+    app_port = crawl.app_port(phone)
+    print("fixture on %s, the app answers on %r, token %s" % (
+        base, app_port, "found" if crawl.app_token(phone) else "missing"), flush=True)
 
     free_before = disk_free(phone)
     report = {"size": big, "parts": parts, "free_before": free_before,
+              "app_port": app_port, "app_token": bool(crawl.app_token(phone)),
               "ceiling": "the emulator's own /data", "tests": {}}
     print("fixture on %s, free before: %s" % (base, free_before), flush=True)
 
@@ -231,7 +235,7 @@ def main(argv=None):
     before = files_now(phone)
     if start(phone, base + "/load-big.mp4", results, "big"):
         big_watch = watch(phone, results, ["load-big.mp4"], {"load-big.mp4": big},
-                          args.seconds, port, crawl.app_token(phone), "big")
+                          args.seconds, crawl.app_port(phone), crawl.app_token(phone), "big")
         after = files_now(phone)
         report["tests"]["one_big"] = dict(
             big_watch,
@@ -256,8 +260,8 @@ def main(argv=None):
         pressed.append((name, start(phone, base + "/" + name, results, "many-" + name)))
     wanted = {name: names[name] for name, ok in pressed if ok}
     if wanted:
-        many_watch = watch(phone, results, list(wanted), wanted, args.seconds, port,
-                           crawl.app_token(phone), "many")
+        many_watch = watch(phone, results, list(wanted), wanted, args.seconds,
+                           crawl.app_port(phone), crawl.app_token(phone), "many")
         after = files_now(phone)
         report["tests"]["many"] = dict(
             many_watch,

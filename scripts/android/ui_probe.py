@@ -146,6 +146,13 @@ def main(argv=None):
             report["finished"] = crawl.wait_file(phone, "clip.mp4", want, 240)
 
     # --- مشاركة and فتح, through the endpoints the two buttons post to
+    # The app's own account of what it saved, kept whole: a probe that says "no
+    # saved file" while the screen lists two has to show the answer it got.
+    body, why = crawl.app_api(phone, "/api/downloads")
+    report["downloads_answer"] = body if body is not None else "could not be read: " + str(why)
+    report["app_port"] = crawl.app_port(phone)
+    report["app_token"] = bool(crawl.app_token(phone))
+    crawl.app_log(phone, folder, "before-share")
     record = saved_file(phone)
     if record is None:
         report["steps"].append({"step": "share", "error": "no saved file in the app's own list"})
