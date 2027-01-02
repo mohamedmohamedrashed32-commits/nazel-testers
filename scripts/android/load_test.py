@@ -75,14 +75,32 @@ def files_now(phone):
     return crawl.published_files(phone)
 
 
-def jobs_now(phone, port, token):
-    body, _ = crawl.app_api(phone, "/api/jobs", port, token)
+def jobs_now(phone, port, token, note=None):
+    """The app's own job list, and why it is empty when it is."""
+    body, why = crawl.app_api(phone, "/api/jobs", port, token)
+    if body is None and note is not None:
+        note.append(why)
     return ((body or {}).get("jobs") or []) if body else []
 
 
-def state_now(phone, port, token):
-    body, _ = crawl.app_api(phone, "/api/state", port, token)
+def state_now(phone, port, token, note=None):
+    body, why = crawl.app_api(phone, "/api/state", port, token)
+    if body is None and note is not None:
+        note.append(why)
     return body or {}
+
+
+def crash_now(phone, folder, name):
+    """The crash buffer and the app's own log, taken the moment the app is gone.
+
+    Without these a run can only say the process died, not why; the first load
+    run lost exactly that evidence.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    crash = phone.adb("logcat", "-b", "crash", "-d", "-v", "time", quiet=True)
+    (folder / (name + "-crash.log")).write_text(crash or "could not be read\n", encoding="utf-8")
+    crawl.app_log(phone, folder, name)
+    return (folder / (name + "-crash.log")).read_text(encoding="utf-8")
 
 
 def shot(phone, folder, name):
@@ -123,16 +141,21 @@ def watch(phone, folder, names, want, seconds, port, token, tag):
     free = disk_free(phone)
     if free is not None:
         peak_free = free
+    note, was_alive, crash_kept, dead_since = [], True, False, 0.0
     while time.monotonic() - began < seconds:
         now = files_now(phone)
-        jobs = jobs_now(phone, port, token)
-        state = state_now(phone, port, token)
+        jobs = jobs_now(phone, port, token, note)
+        state = state_now(phone, port, token, note)
         free = disk_free(phone)
         used = disk_used(phone)
         if used:
             peak_app = max(peak_app, used)
         if free is not None:
             peak_free = min(peak_free if peak_free is not None else free, free)
+        if not was_alive and not crash_kept:
+            crash_kept = True
+            samples.append({"t": round(time.monotonic() - began, 1), "event": "app-gone",
+                            "crash_log": crash_now(phone, folder, tag + "-app-gone")[-1500:]})
         running = [j for j in jobs if j.get("state") == "running"]
         samples.append({
             "t": round(time.monotonic() - began, 1),
@@ -141,19 +164,29 @@ def watch(phone, folder, names, want, seconds, port, token, tag):
             "running": len(running),
             "files": {name: size for name, size in now.items() if name in names},
             "free": free,
-            "alive": alive(phone),
+            "alive": was_alive,
         })
         for name in names:
             if name not in done_at and now.get(name) == want[name]:
                 done_at[name] = round(time.monotonic() - began, 1)
         if len(done_at) == len(names):
             break
+        if was_alive and not alive(phone):
+            was_alive = False
+            dead_since = time.monotonic()
+        if not was_alive and time.monotonic() - dead_since > 9:
+            # Nothing more can happen: the process that would publish the file is
+            # gone. Stop here instead of burning the rest of the window.
+            samples.append({"t": round(time.monotonic() - began, 1), "event": "stopped",
+                            "why": "the app process is gone"})
+            break
         if len(samples) % 5 == 0:
             shot(phone, folder, "%s-%02d" % (tag, len(samples)))
         time.sleep(3)
     shot(phone, folder, tag + "-end")
     return {"samples": samples, "done_at": done_at, "seconds": round(time.monotonic() - began, 1),
-            "peak_free": peak_free, "peak_app_bytes": peak_app}
+            "peak_free": peak_free, "peak_app_bytes": peak_app,
+            "api_note": sorted(set(note))[:5], "app_died": not was_alive}
 
 
 def main(argv=None):
