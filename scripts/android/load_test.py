@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -165,8 +166,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     results = Path(args.results) / "load"
-    folder = results / "fixtures"
-    folder.mkdir(parents=True, exist_ok=True)
+    results.mkdir(parents=True, exist_ok=True)
+    # The fixtures live outside the results folder: a gigabyte of test file must never
+    # end up in the encrypted artifact this run uploads.
+    folder = Path(tempfile.mkdtemp(prefix="nazel-load-"))
+    print("fixtures in %s" % folder, flush=True)
     big = size_of(args.size)
     parts = [size_of(part) for part in args.parts.split(",") if part.strip()]
 
