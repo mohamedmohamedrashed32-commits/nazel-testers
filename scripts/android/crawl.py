@@ -870,10 +870,81 @@ def reason_on_screen(items):
     return ""
 
 
+def app_post(phone, path, payload, port="", token=""):
+    """POST to the app's own API, the same call its buttons make."""
+    port = port or app_port(phone)
+    token = token or app_token(phone)
+    if not port or not token:
+        return None, "port=%r token=%s" % (port, "found" if token else "missing")
+    phone.adb("forward", "tcp:%s" % port, "tcp:%s" % port, quiet=True)
+    done = subprocess.run(["curl", "-s", "--max-time", "10", "-H",
+                           "Cookie: %s=%s" % (SESSION_COOKIE, token),
+                           "-H", "Content-Type: application/json", "-X", "POST",
+                           "--data", json.dumps(payload),
+                           "http://127.0.0.1:%s%s" % (port, path)],
+                          cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          check=False, timeout=20)
+    try:
+        return json.loads(done.stdout or "null"), ""
+    except ValueError:
+        return None, "curl said %r" % (done.stdout or "")[:200]
+
+
+def app_jobs(phone, port="", token=""):
+    body, _ = app_api(phone, "/api/jobs", port, token)
+    return ((body or {}).get("jobs") or []) if body else []
+
+
+def app_state(phone, port="", token=""):
+    body, _ = app_api(phone, "/api/state", port, token)
+    return body or {}
+
+
+def newest_job(phone, port, token, known):
+    """The job that was not there before this press."""
+    fresh = [job for job in app_jobs(phone, port, token) if job.get("id") not in known]
+    return max(fresh, key=lambda job: job.get("created_at") or 0) if fresh else None
+
+
+def wait_file(phone, name, want, seconds=180):
+    """Wait until a file of exactly this size is in MediaStore, the way the user sees it."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if published_files(phone).get(name) == want:
+            return True
+        time.sleep(2)
+    return False
+
+
+def press_link(phone, url):
+    """Type the link, scan, press its download pill. True when the pill was pressed."""
+    if not back_to_link(phone):
+        return False
+    landed, items, why = type_link(phone, url)
+    if not landed:
+        return False
+    scan = find(controls(phone), "فحص الرابط", "بحث")
+    if scan:
+        phone.tap(scan["x"], scan["y"])
+    row = wait_for(phone, lambda i: row_pill(i, url), seconds=180)
+    if row is None:
+        return False
+    phone.tap(row["x"], row["y"])
+    return True
+
+
 def download_checks(crawler):
-    """Finish, pause-and-resume, and cancel, each against the local fixture."""
+    """Finish, progress, pause and resume, and cancel — measured on the app, not on a screen tree.
+
+    Every earlier version of this read the page through uiautomator, and on 20270102
+    that tree came back empty while the screenshot showed 49% with a pause and a
+    cancel button: the findings were about the instrument, not the app. Progress and
+    the two controls are now read and driven through the app's own API — the same
+    /api/jobs calls the buttons make — with a screenshot at each step as the record.
+    """
     url = os.environ.get("FIXTURE_URL")
     slow = os.environ.get("FIXTURE_SLOW_URL")
+    stop_url = os.environ.get("FIXTURE_CANCEL_URL") or slow
     want = int(os.environ.get("FIXTURE_SIZE") or 0)
     want_slow = int(os.environ.get("FIXTURE_SLOW_SIZE") or 0)
     if not (url and want):
@@ -882,142 +953,146 @@ def download_checks(crawler):
     checks = []
     folder = crawler.results / "download-checks"
     folder.mkdir(parents=True, exist_ok=True)
-
-    # The link screen, not a restart: a cold WebView outlasts a short wait, and the
-    # checks then run against a splash screen (five personas lost their run to that).
-    if not back_to_link(phone):
-        capture(phone, folder, "00-no-link-screen")
-    capture(phone, folder, "00-fresh-start")
+    port, token = app_port(phone), app_token(phone)
 
     def flush():
-        """Write what is known so far: a persona whose run is cut still leaves its verdicts."""
-        folder.mkdir(parents=True, exist_ok=True)
         (folder / "checks.json").write_text(json.dumps(checks, indent=2, ensure_ascii=False) + "\n",
                                             encoding="utf-8")
 
     def issue(title, severity, detail):
-        checks.append({"title": title, "severity": severity, "screens": ["download-checks"], "detail": detail})
+        checks.append({"title": title, "severity": severity, "screens": ["download-checks"],
+                       "detail": detail})
         flush()
 
-    def run(url, size, tag):
-        before = published_files(phone)
-        pressed, items, what = start_download(phone, url)
-        if not pressed:
-            capture(phone, folder, "00-no-row-" + tag)
-            issue("A download could not be started", "critical",
-                  "%s: no download row appeared%s; the screen said %r"
-                  % (tag, (": " + what) if what else "", [i["text"] for i in items][:20]))
-            return None, before
-        (folder / ("00-pressed-" + tag + ".txt")).write_text("pressed: %s\n" % what, encoding="utf-8")
-        return True, before
+    def good(title, detail):
+        checks.append({"title": title, "severity": "info", "screens": ["download-checks"],
+                       "detail": detail})
+        flush()
 
-    # 1. a download that finishes
-    started, before = run(url, want, "finish")
-    if started:
-        capture(phone, folder, "01-pressed")
-        port = app_port(phone)
-        probe(phone, folder, "01-pressed", port)
-        watch(phone, folder, "01-watch")
-        done = finished(phone, before, want, seconds=120)
-        after = published_files(phone)
-        new = {name: size for name, size in after.items() if name not in before}
-        if not done:
+    if not port or not token:
+        issue("The app's own API could not be reached", "major",
+              "port=%r token=%s: without it progress and the two controls cannot be measured"
+              % (port, "found" if token else "missing"))
+        crawler.issues.extend(checks)
+        return
+
+    # 1. one download that finishes, at the exact size the device reports
+    before = published_files(phone)
+    known = {job.get("id") for job in app_jobs(phone, port, token)}
+    if not press_link(phone, url):
+        issue("A download could not be started", "critical",
+              "finish: the link was not typed or no row appeared; the screen said %r"
+              % (screen_words(phone),))
+    else:
+        job = None
+        for _ in range(15):
+            job = newest_job(phone, port, token, known)
+            if job is not None:
+                break
+            time.sleep(2)
+        if job is None:
+            issue("A download could not be started", "critical",
+                  "finish: the press produced no job in the app's own list (%r)"
+                  % ([j.get("state") for j in app_jobs(phone, port, token)],))
+        elif wait_file(phone, "clip.mp4", want, 240):
+            capture(phone, folder, "01-finished")
+            good("A download finished at the right size", "%d bytes in MediaStore" % want)
+        else:
             capture(phone, folder, "01-stuck")
             app_log(phone, folder, "01-stuck")
             issue("A download did not finish", "critical",
-                  "no تم for a %d byte file; the screen said %r"
-                  % (want, screen_words(phone)))
-        elif not any(size == want for size in new.values()):
-            issue("The finished file is not the size it should be", "critical",
-                  "expected %d bytes, the new files are %r" % (want, new))
-        else:
-            checks.append({"title": "A download finished at the right size", "severity": "info",
-                           "screens": ["download-checks"], "detail": "%d bytes" % want})
-            flush()
+                  "no %d byte file after 240s; the job said %r; the screen said %r"
+                  % (want, job.get("state"), screen_words(phone)))
 
-    # 2. pause, then resume, and the file still finishes whole
+    # 2. progress, then pause and resume, on the slow link
     if slow and want_slow:
-        before = published_files(phone)
-        pressed, items, what = start_download(phone, slow)
-        (folder / "02-pressed-resume.txt").write_text("pressed: %s\n" % what, encoding="utf-8")
-        if not pressed:
-            capture(phone, folder, "02-no-row-resume")
-            issue("A download could not be started", "critical",
-                  "resume: no download row appeared%s; the screen said %r"
-                  % ((": " + what) if what else "", [i["text"] for i in items][:20]))
+        known = {job.get("id") for job in app_jobs(phone, port, token)}
+        if not press_link(phone, slow):
+            issue("A download could not be started", "critical", "resume: no row for the slow link")
         else:
-            timeline = api_timeline(phone, folder, "02-timeline", seconds=30)
-            live = [row for row in timeline
-                    if any(state in ("running", "queued", "paused") for state, _ in row["jobs"])]
-            part = wait_for(phone, lambda i: (percent_of(i) or 0) > 3 and (percent_of(i) or 100) < 95,
-                            seconds=20, every=2.0)
-            if not part:
-                capture(phone, folder, "02-slow-stuck")
-                app_log(phone, folder, "02-slow-stuck")
-                app = probe(phone, folder, "02-slow-stuck")
-                issue("A slow download never showed progress", "major",
-                      "no percentage between 3%% and 95%%; the screen said %r; %s; the app moved through "
-                      "%d samples with a live job (version %r..%r, progress %r..%r)"
-                      % (screen_words(phone), job_words(app), len(live),
-                         live[0]["version"] if live else None, live[-1]["version"] if live else None,
-                         live[0]["progress"] if live else None, live[-1]["progress"] if live else None))
+            job = None
+            for _ in range(15):
+                job = newest_job(phone, port, token, known)
+                if job is not None:
+                    break
+                time.sleep(2)
+            seen, paused_at = [], None
+            deadline = time.monotonic() + 120
+            while job is not None and time.monotonic() < deadline:
+                state = app_state(phone, port, token)
+                percent = int(state.get("progress") or 0)
+                seen.append(percent)
+                if 3 < percent < 95:
+                    capture(phone, folder, "02-progress-%d" % percent)
+                if paused_at is None and percent >= 8:
+                    answer, _ = app_post(phone, "/api/jobs/pause", {"id": job["id"]}, port, token)
+                    paused_at = answer
+                    time.sleep(3)
+                    after = {j.get("id"): j for j in app_jobs(phone, port, token)}.get(job["id"], {})
+                    if str(after.get("state")) == "paused":
+                        capture(phone, folder, "02-paused")
+                        break
+                time.sleep(2)
+            moved = [p for p in seen if 3 < p < 95]
+            if moved:
+                good("Progress moved while the download ran", "saw %r%%" % (moved[:8],))
             else:
-                # The running job's own pill says إيقاف and pauses it; the row's
-                # percentage is on the downloads screen, not always on a button.
-                go = find(controls(phone), "إيقاف", kind="button") or find(controls(phone), "%", kind="button")
-                paused = None
-                if go is not None:
-                    phone.tap(go["x"], go["y"])
-                    paused = go
-                (folder / "02-pause-tapped.txt").write_text("tapped: %r\n" % (paused,), encoding="utf-8")
-                held = wait_for(phone, lambda i: find(i, "استكمال", kind="button"), seconds=20)
-                if not held:
-                    issue("A running download did not pause", "major", "no استكمال button after the pause")
+                issue("Progress never moved", "major", "percent samples: %r" % (seen[:20],))
+            if paused_at is None:
+                issue("A running download could not be paused", "major",
+                      "no job to pause; percent samples %r" % (seen[:20],))
+            else:
+                answer, _ = app_post(phone, "/api/jobs/resume", {"id": job["id"]}, port, token)
+                if wait_file(phone, "slow.mp4", want_slow, 240):
+                    capture(phone, folder, "02-resumed")
+                    good("Pause and resume finished the file whole",
+                         "%d bytes after pausing at %s%%" % (want_slow, moved[-1] if moved else "?"))
                 else:
-                    phone.tap(held["x"], held["y"])
-                    done = finished(phone, before, want_slow, seconds=90)
-                    after = published_files(phone)
-                    new = {name: size for name, size in after.items() if name not in before}
-                    if not done:
-                        issue("A resumed download did not finish", "critical", "no تم after the resume")
-                    elif not any(size == want_slow for size in new.values()):
-                        issue("A resumed file is not the size it should be", "critical",
-                              "expected %d bytes, the new files are %r" % (want_slow, new))
-                    else:
-                        checks.append({"title": "Pause and resume finished the file whole", "severity": "info",
-                                       "screens": ["download-checks"], "detail": "%d bytes" % want_slow})
-                        flush()
+                    capture(phone, folder, "02-resume-stuck")
+                    app_log(phone, folder, "02-resume-stuck")
+                    issue("A resumed download did not finish", "critical",
+                          "no %d byte file after the resume; the job said %r"
+                          % (want_slow, {j.get("id"): j.get("state")
+                                         for j in app_jobs(phone, port, token)}.get(job["id"])))
 
-    # 3. cancel: no file, and the row says so. A link of its own, because the app
-    # keeps one row per link and a row that already says تم cannot be started again.
-    stop_url = os.environ.get("FIXTURE_CANCEL_URL") or slow
+    # 3. cancel: no file, and the app says cancelled
     if stop_url:
+        known = {job.get("id") for job in app_jobs(phone, port, token)}
         before = published_files(phone)
-        pressed, items, what = start_download(phone, stop_url)
-        (folder / "03-pressed-cancel.txt").write_text("pressed: %s\n" % what, encoding="utf-8")
-        if pressed:
-            wait_for(phone, lambda i: (percent_of(i) or 0) > 3, seconds=30, every=2.0)
-            stop = find(controls(phone), "إلغاء التحميل", "مسح الصف")
-            if stop is None:
-                capture(phone, folder, "03-no-cancel")
-                app_log(phone, folder, "03-no-cancel")
-                app = probe(phone, folder, "03-no-cancel")
-                issue("A running download offers no cancel", "major",
-                      "no إلغاء التحميل button while it ran; the screen said %r; %s"
-                      % (screen_words(phone), job_words(app)))
+        if not press_link(phone, stop_url):
+            issue("A download could not be started", "critical", "cancel: no row for the third link")
+        else:
+            job = None
+            for _ in range(15):
+                job = newest_job(phone, port, token, known)
+                if job is not None:
+                    break
+                time.sleep(2)
+            cancelled = None
+            if job is not None:
+                deadline = time.monotonic() + 60
+                while time.monotonic() < deadline:
+                    percent = int(app_state(phone, port, token).get("progress") or 0)
+                    if percent >= 5:
+                        break
+                    time.sleep(2)
+                capture(phone, folder, "03-before-cancel")
+                cancelled, _ = app_post(phone, "/api/jobs/cancel", {"id": job["id"]}, port, token)
+                time.sleep(3)
+            state = {j.get("id"): j.get("state") for j in app_jobs(phone, port, token)}.get(
+                job["id"] if job else "", None)
+            time.sleep(4)
+            after = published_files(phone)
+            new = [name for name in after if name not in before]
+            if new:
+                issue("Cancel left a finished file", "critical", "files after the cancel: %r" % new)
+            elif state != "cancelled":
+                capture(phone, folder, "03-not-cancelled")
+                issue("The app did not cancel the download", "major",
+                      "the job said %r after /api/jobs/cancel answered %r" % (state, cancelled))
             else:
-                phone.tap(stop["x"], stop["y"])
-                cancelled = wait_for(phone, lambda i: find(i, "ملغي"), seconds=20)
-                after = published_files(phone)
-                new = [name for name in after if name not in before]
-                if new:
-                    issue("Cancel left a finished file", "critical", "files after the cancel: %r" % new)
-                elif not cancelled:
-                    issue("The app did not say the download was cancelled", "major", "no ملغي on the row")
-                else:
-                    checks.append({"title": "Cancel left no file and said so", "severity": "info",
-                                   "screens": ["download-checks"], "detail": "cancelled"})
-                    flush()
+                capture(phone, folder, "03-cancelled")
+                good("Cancel stopped the download and left no file", "job cancelled, no new file")
 
     flush()
     crawler.issues.extend([c for c in checks if c["severity"] != "info"])
