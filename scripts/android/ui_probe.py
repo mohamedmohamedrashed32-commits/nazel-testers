@@ -163,12 +163,18 @@ def main(argv=None):
         report["steps"].append({"step": "share", "error": "no saved file in the app's own list"})
         report["steps"].append({"step": "open", "error": "no saved file in the app's own list"})
     else:
-        foreground(phone)
+        # The chooser is started from the app's own service, and a background
+        # start is dropped silently: shared true with nothing on screen is the
+        # same lie as فتح used to tell. So the app must actually be in front.
+        front = foreground(phone)
         open_downloads(phone)
+        front = front and crawl.find(crawl.controls(phone), "الملفات المحفوظة") is not None
+        report["share_foreground"] = bool(front)
         answer = api(phone, "/api/downloads/share", {"id": record.get("id")})
         first = screen(phone, folder, "share-01-immediately")
-        time.sleep(1.5)
+        time.sleep(2.5)
         second = screen(phone, folder, "share-02-after-a-second")
+        report["share_words"] = (second or {}).get("words")
         # The app's own log carries the exception behind a refused share: the
         # endpoint answers with one Arabic sentence for every reason.
         crawl.app_log(phone, folder, "share-log")
