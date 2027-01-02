@@ -82,6 +82,17 @@ def saved_file(phone, name="clip.mp4"):
     return None
 
 
+def foreground(phone):
+    """Bring the app back to the front before a step: back() after a chooser exits it."""
+    phone.adb("shell", "monkey", "-p", phone.app_id, "-c",
+              "android.intent.category.LAUNCHER", "1", quiet=True)
+    for _ in range(20):
+        time.sleep(1.5)
+        if crawl.find(crawl.controls(phone), "نزّل الفيديو أو الصوت", "الملفات المحفوظة") is not None:
+            return True
+    return False
+
+
 def open_downloads(phone):
     """Get to the saved-files screen from wherever the app is."""
     for _ in range(4):
@@ -140,6 +151,7 @@ def main(argv=None):
         report["steps"].append({"step": "share", "error": "no saved file in the app's own list"})
         report["steps"].append({"step": "open", "error": "no saved file in the app's own list"})
     else:
+        foreground(phone)
         open_downloads(phone)
         answer = api(phone, "/api/downloads/share", {"id": record.get("id")})
         first = screen(phone, folder, "share-01-immediately")
@@ -149,6 +161,7 @@ def main(argv=None):
                                 "after": second})
         phone.back()
 
+        foreground(phone)
         open_downloads(phone)
         answer = api(phone, "/api/downloads/open", {"id": record.get("id")})
         first = screen(phone, folder, "open-01-immediately")
@@ -164,6 +177,7 @@ def main(argv=None):
     time.sleep(1)
 
     # --- the X on a running download
+    foreground(phone)
     if not crawl.back_to_link(phone):
         report["steps"].append({"step": "cancel", "error": "the link screen was not reachable"})
     else:
