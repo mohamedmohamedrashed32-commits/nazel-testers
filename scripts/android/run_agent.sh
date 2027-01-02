@@ -67,8 +67,8 @@ python3 scripts/fixtures.py state --app-id "$APP_ID" --platform android || exit 
 # from the emulator as 10.0.2.2. Without it the robot only maps screens, and an app whose transfer
 # dies the moment a download starts passes every run (which is how one reached the user's phone).
 FIXTURE_PID=""
-if [ "${PERSONA:-}" = load ]; then
-  DOWNLOAD_CHECKS=false      # the load test runs its own fixture and its own server
+if [ "${PERSONA:-}" = load ] || [ "${PERSONA:-}" = probe ]; then
+  DOWNLOAD_CHECKS=false      # these run their own fixture and their own server
 fi
 if [ "${DOWNLOAD_CHECKS:-true}" = true ]; then
   python3 scripts/android/fixture_download.py results/fixture-download 8123 >/tmp/fixture-download.port 2>/tmp/fixture-download.log &
@@ -102,6 +102,11 @@ if [ "${PERSONA:-}" = load ]; then
   python3 scripts/android/load_test.py "results/$PERSONA" --app-id "$APP_ID" \
     --size "${LOAD_SIZE:-1G}" --parts "${LOAD_PARTS:-250M,250M,250M,250M}" \
     --seconds "${LOAD_SECONDS:-1200}"
+  exit $?
+fi
+# A probe run presses the buttons on a finished file and keeps what each one did
+if [ "${PERSONA:-}" = probe ]; then
+  python3 scripts/android/ui_probe.py "results/$PERSONA" --app-id "$APP_ID"
   exit $?
 fi
 [ -n "${REPLAY_TRACES:-}" ] || python3 scripts/fixtures.py start --app-id "$APP_ID" --platform android

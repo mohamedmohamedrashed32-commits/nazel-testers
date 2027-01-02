@@ -621,5 +621,23 @@
       "font_scale": 1.0,
       "theme": "dark"
     }
+  },
+  {
+    "id": "probe",
+    "platform": "android",
+    "profile": "A probe, not a person: what the buttons on a finished file actually do.",
+    "goal": "Press share, open and cancel, and keep a screenshot of each.",
+    "locale": "ar-EG",
+    "geo": [
+      30.0444,
+      31.2357
+    ],
+    "device": {
+      "name": "Pixel 6, Android 13",
+      "profile": "pixel_6",
+      "android_api": 33,
+      "font_scale": 1.0,
+      "theme": "dark"
+    }
   }
 ]

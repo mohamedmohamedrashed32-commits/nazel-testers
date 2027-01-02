@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""What the buttons on a finished file actually do, with a picture of each.
+
+Three presses on the emulator, each kept as screenshots and as the screen's own
+words: مشاركة on a finished file (the Android chooser, or nothing), فتح on the same
+file (does the player open, is the video centred, is the name visible), and the X
+on a running download (what the row says afterwards, and whether anything is left
+in MediaStore). Also the other direction: a SEND intent into the app, to see whether
+the quality sheet comes up over the sending app instead of the app itself.
+
+Usage: python3 scripts/android/ui_probe.py <results dir> --app-id <package>
+"""
+import argparse
+import json
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+sys.path.insert(0, str(HERE))
+import crawl                      # noqa: E402
+import fixture_download           # noqa: E402
+
+
+def shot(phone, folder, name):
+    folder.mkdir(parents=True, exist_ok=True)
+    done = subprocess.run(["adb", "exec-out", "screencap", "-p"], cwd=ROOT, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, check=False, timeout=60)
+    (folder / (name + ".png")).write_bytes(done.stdout or b"")
+    return name + ".png"
+
+
+def screen(phone, folder, name):
+    """Screenshot plus the screen's own words, at one instant."""
+    picture = shot(phone, folder, name)
+    items = crawl.controls(phone)
+    (folder / (name + ".txt")).write_text(
+        "\n".join("%-7s %-4d %-4d %s" % (i["kind"], i["x"], i["y"], i["text"]) for i in items) + "\n",
+        encoding="utf-8")
+    return {"shot": picture, "words": [i["text"] for i in items if i["text"]][:30]}
+
+
+def tap_row_button(phone, row_text, button_text):
+    """Press a button that belongs to the row titled with this file's name."""
+    items = crawl.controls(phone)
+    title = next((i for i in items if i["text"].strip().startswith(row_text)), None)
+    target = None
+    if title is not None:
+        under = [i for i in items if i["kind"] == "button" and button_text in i["text"]
+                 and i["y"] > title["y"]]
+        if under:
+            target = min(under, key=lambda i: i["y"])
+    if target is None:
+        target = crawl.find(items, button_text, kind="button")
+    if target is None:
+        return False
+    phone.tap(target["x"], target["y"])
+    return True
+
+
+def open_downloads(phone):
+    for _ in range(3):
+        items = crawl.controls(phone)
+        tab = crawl.find(items, "التنزيلات", kind="button")
+        if tab is not None:
+            phone.tap(tab["x"], tab["y"])
+            time.sleep(1.5)
+            return True
+        time.sleep(1)
+    return False
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("results")
+    parser.add_argument("--app-id", required=True)
+    args = parser.parse_args(argv)
+    folder = Path(args.results) / "probe"
+    folder.mkdir(parents=True, exist_ok=True)
+    phone = crawl.Phone(args.app_id)
+    report = {"steps": []}
+
+    # a fixture of our own, so there is a finished file to press buttons on
+    fixtures = Path("/tmp/nazel-probe-fixtures")
+    fixture_download.make(fixtures)
+    server = fixture_download.ThreadingHTTPServer(("127.0.0.1", 0), fixture_download.Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    phone.adb("reverse", "tcp:%d" % port, "tcp:%d" % port, quiet=True)
+    base = "http://127.0.0.1:%d" % port
+    want = fixture_download.SIZE
+
+    if not crawl.back_to_link(phone):
+        report["steps"].append({"step": "link-screen", "error": "the link screen never appeared"})
+    elif not crawl.type_link(phone, base + "/clip.mp4")[0]:
+        report["steps"].append({"step": "type-link", "error": "the link did not land"})
+    else:
+        scan = crawl.find(crawl.controls(phone), "فحص الرابط", "بحث")
+        if scan:
+            phone.tap(scan["x"], scan["y"])
+        row = crawl.wait_for(phone, lambda i: crawl.row_pill(i, base + "/clip.mp4"), seconds=180)
+        if row is None:
+            report["steps"].append({"step": "scan", "error": "no row for the fixture"})
+        else:
+            phone.tap(row["x"], row["y"])
+            report["finished"] = crawl.wait_file(phone, "clip.mp4", want, 240)
+
+    # --- مشاركة on the finished file
+    if open_downloads(phone):
+        before = screen(phone, folder, "share-00-before")
+        pressed = tap_row_button(phone, "clip.mp4", "مشاركة")
+        first = screen(phone, folder, "share-01-immediately") if pressed else {}
+        time.sleep(1.5)
+        second = screen(phone, folder, "share-02-after-a-second")
+        packages = sorted({line.split()[0] for line in phone.adb(
+            "shell", "dumpsys", "activity", "activities", quiet=True).splitlines()
+            if "packageName=" in line})
+        report["steps"].append({"step": "share", "pressed": pressed, "before": before,
+                                "immediately": first, "after": second,
+                                "foreground_packages": packages[:8]})
+        phone.back()
+
+    # --- فتح on the finished file
+    if open_downloads(phone):
+        pressed = tap_row_button(phone, "clip.mp4", "فتح")
+        first = screen(phone, folder, "open-01-immediately") if pressed else {}
+        time.sleep(2.5)
+        second = screen(phone, folder, "open-02-after-2s")
+        top = phone.adb("shell", "dumpsys", "activity", "top", quiet=True)
+        playing = [line.strip() for line in top.splitlines()
+                   if any(word in line.lower() for word in ("activ", "video", "player"))][:6]
+        report["steps"].append({"step": "open", "pressed": pressed, "immediately": first,
+                                "after": second, "top": playing})
+        phone.back()
+        time.sleep(1)
+
+    # --- the X on a running download
+    if crawl.back_to_link(phone):
+        slow = base + "/slow.mp4"
+        landed, _, _ = crawl.type_link(phone, slow)
+        if landed:
+            scan = crawl.find(crawl.controls(phone), "فحص الرابط", "بحث")
+            if scan:
+                phone.tap(scan["x"], scan["y"])
+            row = crawl.wait_for(phone, lambda i: crawl.row_pill(i, slow), seconds=180)
+            if row is not None:
+                phone.tap(row["x"], row["y"])
+                before = published_files = crawl.published_files(phone)
+                reached = 0
+                deadline = time.monotonic() + 90
+                while time.monotonic() < deadline:
+                    reached = int(crawl.app_state(phone).get("progress") or 0)
+                    if reached >= 8:
+                        break
+                    time.sleep(2)
+                open_downloads(phone)
+                running = screen(phone, folder, "cancel-01-running")
+                pressed = tap_row_button(phone, "slow", "إلغاء التحميل")
+                if not pressed:
+                    items = crawl.controls(phone)
+                    cross = [i for i in items if i["text"].strip() in ("×", "x", "X")]
+                    if cross:
+                        phone.tap(cross[0]["x"], cross[0]["y"])
+                        pressed = True
+                time.sleep(1.0)
+                just = screen(phone, folder, "cancel-02-pressed")
+                time.sleep(4.0)
+                after = screen(phone, folder, "cancel-03-after")
+                jobs = {j.get("title"): j.get("state") for j in crawl.app_jobs(phone)}
+                files = crawl.published_files(phone)
+                partials = phone.adb("shell", "run-as", args.app_id, "find", "files/jobs",
+                                     "-name", "*.parts", "-o", "-name", "*.part", quiet=True)
+                report["steps"].append({"step": "cancel", "pressed": pressed,
+                                        "progress_when_pressed": reached, "running": running,
+                                        "just_after": just, "after": after, "jobs": jobs,
+                                        "media_files": files, "partials": partials.strip()[:400]})
+
+    # --- the other direction: a SEND intent into the app
+    uri = None
+    for line in phone.adb("shell", "content", "query", "--uri",
+                          "content://media/external/video/media",
+                          "--projection", "_id:_display_name", quiet=True).splitlines():
+        if "clip.mp4" in line:
+            found = line.split("_id=")[-1].split(",")[0].strip()
+            if found.isdigit():
+                uri = "content://media/external/video/media/" + found
+    if uri:
+        phone.adb("shell", "am", "start", "-a", "android.intent.action.SEND", "-t", "video/mp4",
+                  "--eu", "android.intent.extra.STREAM", uri, quiet=True)
+        time.sleep(1.0)
+        first = screen(phone, folder, "send-01-immediately")
+        time.sleep(2.0)
+        second = screen(phone, folder, "send-02-after")
+        report["steps"].append({"step": "send-into-app", "uri": uri, "immediately": first,
+                                "after": second})
+    else:
+        report["steps"].append({"step": "send-into-app", "error": "no media uri for clip.mp4"})
+
+    (folder / "probe.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
+                                       encoding="utf-8")
+    server.shutdown()
+    print(json.dumps({s["step"]: {k: v for k, v in s.items() if k in ("pressed", "error", "finished")}
+                      for s in report["steps"]}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
