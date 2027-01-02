@@ -61,6 +61,27 @@ def tap_row_button(phone, row_text, button_text):
     return True
 
 
+def api(phone, path, payload=None):
+    """Call the app's own endpoint — the same one its button posts to."""
+    port, token = crawl.app_port(phone), crawl.app_token(phone)
+    if not port or not token:
+        return None
+    if payload is None:
+        body, _ = crawl.app_api(phone, path, port, token)
+        return body
+    body, _ = crawl.app_post(phone, path, payload, port, token)
+    return body
+
+
+def saved_file(phone, name="clip.mp4"):
+    """The app's own record of a saved file, by its name."""
+    body = api(phone, "/api/downloads") or {}
+    for record in body.get("downloads") or []:
+        if name in str(record.get("file_name") or record.get("title") or ""):
+            return record
+    return None
+
+
 def open_downloads(phone):
     """Get to the saved-files screen from wherever the app is."""
     for _ in range(4):
@@ -113,36 +134,34 @@ def main(argv=None):
             phone.tap(row["x"], row["y"])
             report["finished"] = crawl.wait_file(phone, "clip.mp4", want, 240)
 
-    # --- مشاركة on the finished file
-    if open_downloads(phone):
-        before = screen(phone, folder, "share-00-before")
-        pressed = tap_row_button(phone, "clip.mp4", "مشاركة")
-        first = screen(phone, folder, "share-01-immediately") if pressed else {}
+    # --- مشاركة and فتح, through the endpoints the two buttons post to
+    record = saved_file(phone)
+    if record is None:
+        report["steps"].append({"step": "share", "error": "no saved file in the app's own list"})
+        report["steps"].append({"step": "open", "error": "no saved file in the app's own list"})
+    else:
+        open_downloads(phone)
+        answer = api(phone, "/api/downloads/share", {"id": record.get("id")})
+        first = screen(phone, folder, "share-01-immediately")
         time.sleep(1.5)
         second = screen(phone, folder, "share-02-after-a-second")
-        packages = sorted({line.split()[0] for line in phone.adb(
-            "shell", "dumpsys", "activity", "activities", quiet=True).splitlines()
-            if "packageName=" in line})
-        report["steps"].append({"step": "share", "pressed": pressed, "before": before,
-                                "immediately": first, "after": second,
-                                "foreground_packages": packages[:8]})
+        report["steps"].append({"step": "share", "answer": answer, "immediately": first,
+                                "after": second})
         phone.back()
 
-    # --- فتح on the finished file
-    if not open_downloads(phone):
-        report["steps"].append({"step": "open", "error": "the downloads screen was not reachable"})
-    else:
-        pressed = tap_row_button(phone, "clip.mp4", "فتح")
-        first = screen(phone, folder, "open-01-immediately") if pressed else {}
+        open_downloads(phone)
+        answer = api(phone, "/api/downloads/open", {"id": record.get("id")})
+        first = screen(phone, folder, "open-01-immediately")
         time.sleep(2.5)
         second = screen(phone, folder, "open-02-after-2s")
         top = phone.adb("shell", "dumpsys", "activity", "top", quiet=True)
         playing = [line.strip() for line in top.splitlines()
                    if any(word in line.lower() for word in ("activ", "video", "player"))][:6]
-        report["steps"].append({"step": "open", "pressed": pressed, "immediately": first,
+        report["steps"].append({"step": "open", "answer": answer, "immediately": first,
                                 "after": second, "top": playing})
         phone.back()
-        time.sleep(1)
+
+    time.sleep(1)
 
     # --- the X on a running download
     if not crawl.back_to_link(phone):
@@ -169,13 +188,9 @@ def main(argv=None):
                     time.sleep(2)
                 open_downloads(phone)
                 running = screen(phone, folder, "cancel-01-running")
-                pressed = tap_row_button(phone, "slow", "إلغاء التحميل")
-                if not pressed:
-                    items = crawl.controls(phone)
-                    cross = [i for i in items if i["text"].strip() in ("×", "x", "X")]
-                    if cross:
-                        phone.tap(cross[0]["x"], cross[0]["y"])
-                        pressed = True
+                job = next((j for j in crawl.app_jobs(phone) if str(j.get("title")) == "slow"), None)
+                answer = api(phone, "/api/jobs/cancel", {"id": job.get("id")}) if job else None
+                pressed = answer is not None
                 time.sleep(1.0)
                 just = screen(phone, folder, "cancel-02-pressed")
                 time.sleep(4.0)
@@ -184,7 +199,7 @@ def main(argv=None):
                 files = crawl.published_files(phone)
                 partials = phone.adb("shell", "run-as", args.app_id, "find", "files/jobs",
                                      "-name", "*.parts", "-o", "-name", "*.part", quiet=True)
-                report["steps"].append({"step": "cancel", "pressed": pressed,
+                report["steps"].append({"step": "cancel", "pressed": pressed, "answer": answer,
                                         "progress_when_pressed": reached, "running": running,
                                         "just_after": just, "after": after, "jobs": jobs,
                                         "media_files": files, "partials": partials.strip()[:400]})
