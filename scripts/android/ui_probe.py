@@ -62,14 +62,18 @@ def tap_row_button(phone, row_text, button_text):
 
 
 def open_downloads(phone):
-    for _ in range(3):
+    """Get to the saved-files screen from wherever the app is."""
+    for _ in range(4):
         items = crawl.controls(phone)
         tab = crawl.find(items, "التنزيلات", kind="button")
         if tab is not None:
             phone.tap(tab["x"], tab["y"])
             time.sleep(1.5)
-            return True
-        time.sleep(1)
+            if crawl.find(crawl.controls(phone), "الملفات المحفوظة") is not None:
+                return True
+        else:
+            phone.back()            # a chooser or a player on top: close it first
+            time.sleep(1.2)
     return False
 
 
@@ -125,7 +129,9 @@ def main(argv=None):
         phone.back()
 
     # --- فتح on the finished file
-    if open_downloads(phone):
+    if not open_downloads(phone):
+        report["steps"].append({"step": "open", "error": "the downloads screen was not reachable"})
+    else:
         pressed = tap_row_button(phone, "clip.mp4", "فتح")
         first = screen(phone, folder, "open-01-immediately") if pressed else {}
         time.sleep(2.5)
@@ -139,10 +145,14 @@ def main(argv=None):
         time.sleep(1)
 
     # --- the X on a running download
-    if crawl.back_to_link(phone):
+    if not crawl.back_to_link(phone):
+        report["steps"].append({"step": "cancel", "error": "the link screen was not reachable"})
+    else:
         slow = base + "/slow.mp4"
         landed, _, _ = crawl.type_link(phone, slow)
-        if landed:
+        if not landed:
+            report["steps"].append({"step": "cancel", "error": "the slow link did not land"})
+        else:
             scan = crawl.find(crawl.controls(phone), "فحص الرابط", "بحث")
             if scan:
                 phone.tap(scan["x"], scan["y"])
