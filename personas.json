@@ -657,5 +657,23 @@
       "font_scale": 1.0,
       "theme": "dark"
     }
+  },
+  {
+    "id": "load1",
+    "platform": "android",
+    "profile": "A load test, not a person: one 100 MB file on its own.",
+    "goal": "Download one 100 MB file and record what it really produced.",
+    "locale": "en-GB",
+    "geo": [
+      51.5072,
+      -0.1276
+    ],
+    "device": {
+      "name": "Pixel 6, Android 13",
+      "profile": "pixel_6",
+      "android_api": 33,
+      "font_scale": 1.0,
+      "theme": "dark"
+    }
   }
 ]
