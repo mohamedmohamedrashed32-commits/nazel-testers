@@ -198,6 +198,46 @@ def watch(phone, folder, names, want, seconds, port, token, tag):
             "api_note": sorted(set(note))[:5], "app_died": not was_alive}
 
 
+class Sampler(threading.Thread):
+    """Poll the app while the presses happen, not only after them.
+
+    The four-at-once test used to start sampling after all four presses, and every
+    job already read "done" by the first sample, so max_running was 0 and the
+    parallel question could not be answered from the run. This thread starts
+    before the first press and records /api/jobs, the media index and the disk
+    until it is stopped.
+    """
+
+    def __init__(self, phone, port, token, names, every=2.0):
+        super().__init__(daemon=True)
+        self.phone, self.port, self.token, self.names = phone, port, token, names
+        self.every = every
+        self.samples = []
+        self._stop = threading.Event()
+        self.began = None
+
+    def run(self):
+        self.began = time.monotonic()
+        while not self._stop.is_set():
+            live_port = self.port or crawl.app_port(self.phone)
+            jobs = jobs_now(self.phone, live_port, self.token, None)
+            now = files_now(self.phone)
+            self.samples.append({
+                "t": round(time.monotonic() - self.began, 1),
+                "jobs": [[j.get("title"), j.get("state"), j.get("percent")] for j in jobs],
+                "running": len([j for j in jobs if j.get("state") == "running"]),
+                "queued": len([j for j in jobs if j.get("state") == "queued"]),
+                "files": {name: size for name, size in now.items() if name in self.names},
+                "disk": crawl.on_disk(self.phone, [n for n in self.names if n in now]),
+            })
+            self._stop.wait(self.every)
+
+    def stop(self):
+        self._stop.set()
+        self.join(5)
+        return self.samples
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("results")
@@ -286,12 +326,19 @@ def main(argv=None):
         # 2. several at once
         before = files_now(phone)
         pressed = []
-        for name in ["load-%d.mp4" % (i + 1) for i in range(len(parts))]:
-            try:
-                pressed.append((name, start(phone, base + "/" + name, results, "many-" + name)))
-            except Exception as error:
-                report.setdefault("many_errors", []).append([name, repr(error)])
-                pressed.append((name, False))
+        wanted_names = ["load-%d.mp4" % (i + 1) for i in range(len(parts))]
+        sampler = Sampler(phone, "", crawl.app_token(phone), wanted_names)
+        sampler.start()
+        try:
+            for name in wanted_names:
+                try:
+                    pressed.append((name, start(phone, base + "/" + name, results,
+                                                "many-" + name)))
+                except Exception as error:
+                    report.setdefault("many_errors", []).append([name, repr(error)])
+                    pressed.append((name, False))
+        finally:
+            parallel_while_pressing = sampler.stop()
         wanted = {name: names[name] for name, ok in pressed if ok}
         if wanted:
             many_watch = watch(phone, results, list(wanted), wanted, args.seconds,
@@ -299,6 +346,11 @@ def main(argv=None):
             after = files_now(phone)
             report["tests"]["many"] = dict(
                 many_watch,
+                parallel_samples=parallel_while_pressing + [s for s in many_watch["samples"]
+                                                            if s.get("jobs")],
+                parallel_max_running=max((x["running"] for x in parallel_while_pressing), default=0),
+                parallel_max_queued=max((x["queued"] for x in parallel_while_pressing), default=0),
+
                 pressed=pressed,
                 sizes={name: after.get(name) for name in wanted},
                 max_running=max((s["running"] for s in many_watch["samples"]), default=0),
