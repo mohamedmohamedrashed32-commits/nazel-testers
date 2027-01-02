@@ -694,6 +694,12 @@ def api_timeline(phone, folder, name, seconds=90, every=2.0):
     while time.monotonic() - began < seconds:
         state, _ = app_api(phone, "/api/state", port, token)
         jobs, _ = app_api(phone, "/api/jobs", port, token)
+        # A picture at the same moment as the numbers: the control list can lag the
+        # pixels in a WebView, and then a page that is drawing looks frozen.
+        shot = subprocess.run(["adb", "exec-out", "screencap", "-p"], cwd=ROOT,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              check=False, timeout=60)
+        (folder / ("%s-%02d.png" % (name, len(rows)))).write_bytes(shot.stdout or b"")
         rows.append({
             "t": round(time.monotonic() - began, 1),
             "version": (state or {}).get("version"),
