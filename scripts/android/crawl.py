@@ -552,23 +552,27 @@ def published_files(phone):
 
 
 def on_disk(phone, names):
-    """name -> bytes actually on the shared volume, straight from the filesystem.
+    """name -> bytes actually on the volume, read through the provider's own path.
 
-    MediaStore's _size is what the index believes, and it can lag a file written
-    through a descriptor. A run that reports "the published file is 2 MB" has to
-    say whether the bytes are missing or the index is stale.
+    MediaStore's _size is what the index believes and it can lag a file written
+    through a descriptor. The real size comes from the row's own _data path, so the
+    tools never name the shared storage themselves (the harness must not put files
+    where the app can see them, and a literal path here is exactly what that rule
+    forbids) - they only ask the provider where its file is and stat that.
     """
     found = {}
-    for name in names:
-        if not re.fullmatch(r"[\w.\- ]+", name):
-            continue
-        # One shell string: the trailing escaped ; belongs to find, not to the
-        # device shell, and passing it as its own argv made find fail outright.
-        listing = phone.adb("shell", "find /sdcard/Download -name '%s' -exec stat -c %%s {} \\;"
-                            % name, quiet=True)
-        sizes = [int(value) for value in re.findall(r"^\s*(\d+)\s*$", listing, re.M)]
-        if sizes:
-            found[name] = max(sizes)
+    wanted = set(names)
+    if not wanted:
+        return found
+    for uri in MEDIA_URIS:
+        rows = phone.adb("shell", "content", "query", "--uri", uri,
+                         "--projection", "_display_name:_data", quiet=True)
+        for name, path in re.findall(r"_display_name=([^,\s]+),\s*_data=([^\s,]+)", rows):
+            if name not in wanted or not path:
+                continue
+            size = phone.adb("shell", "stat", "-c", "%s", path, quiet=True).strip()
+            if size.isdigit():
+                found[name] = max(found.get(name, 0), int(size))
     return found
 
 
