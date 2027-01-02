@@ -245,9 +245,24 @@ def main(argv=None):
               "ceiling": "the emulator's own /data", "tests": {}}
     print("fixture on %s, free before: %s" % (base, free_before), flush=True)
 
+    def save():
+        """Write the numbers whatever happens: a run that dies with the app still
+        has to hand over what it measured, and the disk sizes are the answer to
+        the truncated-file question."""
+        report["disk_at_end"] = crawl.on_disk(phone, list(names))
+        report["media_at_end"] = files_now(phone)
+        (results / "load.json").write_text(
+            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
     # 1. one big file
     before = files_now(phone)
-    if start(phone, base + "/load-big.mp4", results, "big"):
+    try:
+        started = start(phone, base + "/load-big.mp4", results, "big")
+    except Exception as error:
+        report["tests"]["one_big"] = {"error": repr(error), "disk": crawl.on_disk(
+            phone, ["load-big.mp4"])}
+        started = False
+    if started:
         big_watch = watch(phone, results, ["load-big.mp4"], {"load-big.mp4": big},
                           args.seconds, "", crawl.app_token(phone), "big")
         after = files_now(phone)
@@ -263,7 +278,7 @@ def main(argv=None):
         print("one big: %s" % json.dumps({k: report["tests"]["one_big"][k] for k in
               ("seconds", "done_at", "mb_per_second", "progress_seen", "stayed_alive",
                "file_size", "peak_free")}), flush=True)
-    else:
+    elif "one_big" not in report["tests"]:
         report["tests"]["one_big"] = {"refused": True,
                                       "note": "the app or the harness never started the download"}
 
@@ -271,7 +286,11 @@ def main(argv=None):
     before = files_now(phone)
     pressed = []
     for name in ["load-%d.mp4" % (i + 1) for i in range(len(parts))]:
-        pressed.append((name, start(phone, base + "/" + name, results, "many-" + name)))
+        try:
+            pressed.append((name, start(phone, base + "/" + name, results, "many-" + name)))
+        except Exception as error:
+            report.setdefault("many_errors", []).append([name, repr(error)])
+            pressed.append((name, False))
     wanted = {name: names[name] for name, ok in pressed if ok}
     if wanted:
         many_watch = watch(phone, results, list(wanted), wanted, args.seconds,
@@ -290,8 +309,7 @@ def main(argv=None):
         report["tests"]["many"] = {"refused": True, "pressed": pressed}
 
     report["free_after"] = disk_free(phone)
-    (results / "load.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n",
-                                       encoding="utf-8")
+    save()
     server.shutdown()
     print("load test done: %s" % (results / "load.json"), flush=True)
     return 0
