@@ -883,8 +883,15 @@ def download_checks(crawler):
         capture(phone, folder, "00-no-link-screen")
     capture(phone, folder, "00-fresh-start")
 
+    def flush():
+        """Write what is known so far: a persona whose run is cut still leaves its verdicts."""
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "checks.json").write_text(json.dumps(checks, indent=2, ensure_ascii=False) + "\n",
+                                            encoding="utf-8")
+
     def issue(title, severity, detail):
         checks.append({"title": title, "severity": severity, "screens": ["download-checks"], "detail": detail})
+        flush()
 
     def run(url, size, tag):
         before = published_files(phone)
@@ -905,7 +912,7 @@ def download_checks(crawler):
         port = app_port(phone)
         probe(phone, folder, "01-pressed", port)
         watch(phone, folder, "01-watch")
-        done = finished(phone, before, want)
+        done = finished(phone, before, want, seconds=120)
         after = published_files(phone)
         new = {name: size for name, size in after.items() if name not in before}
         if not done:
@@ -920,6 +927,7 @@ def download_checks(crawler):
         else:
             checks.append({"title": "A download finished at the right size", "severity": "info",
                            "screens": ["download-checks"], "detail": "%d bytes" % want})
+            flush()
 
     # 2. pause, then resume, and the file still finishes whole
     if slow and want_slow:
@@ -932,11 +940,11 @@ def download_checks(crawler):
                   "resume: no download row appeared%s; the screen said %r"
                   % ((": " + what) if what else "", [i["text"] for i in items][:20]))
         else:
-            timeline = api_timeline(phone, folder, "02-timeline", seconds=60)
+            timeline = api_timeline(phone, folder, "02-timeline", seconds=30)
             live = [row for row in timeline
                     if any(state in ("running", "queued", "paused") for state, _ in row["jobs"])]
             part = wait_for(phone, lambda i: (percent_of(i) or 0) > 3 and (percent_of(i) or 100) < 95,
-                            seconds=30, every=2.0)
+                            seconds=20, every=2.0)
             if not part:
                 capture(phone, folder, "02-slow-stuck")
                 app_log(phone, folder, "02-slow-stuck")
@@ -956,12 +964,12 @@ def download_checks(crawler):
                     phone.tap(go["x"], go["y"])
                     paused = go
                 (folder / "02-pause-tapped.txt").write_text("tapped: %r\n" % (paused,), encoding="utf-8")
-                held = wait_for(phone, lambda i: find(i, "استكمال", kind="button"), seconds=30)
+                held = wait_for(phone, lambda i: find(i, "استكمال", kind="button"), seconds=20)
                 if not held:
                     issue("A running download did not pause", "major", "no استكمال button after the pause")
                 else:
                     phone.tap(held["x"], held["y"])
-                    done = finished(phone, before, want_slow)
+                    done = finished(phone, before, want_slow, seconds=90)
                     after = published_files(phone)
                     new = {name: size for name, size in after.items() if name not in before}
                     if not done:
@@ -972,6 +980,7 @@ def download_checks(crawler):
                     else:
                         checks.append({"title": "Pause and resume finished the file whole", "severity": "info",
                                        "screens": ["download-checks"], "detail": "%d bytes" % want_slow})
+                        flush()
 
     # 3. cancel: no file, and the row says so. A link of its own, because the app
     # keeps one row per link and a row that already says تم cannot be started again.
@@ -981,7 +990,7 @@ def download_checks(crawler):
         pressed, items, what = start_download(phone, stop_url)
         (folder / "03-pressed-cancel.txt").write_text("pressed: %s\n" % what, encoding="utf-8")
         if pressed:
-            wait_for(phone, lambda i: (percent_of(i) or 0) > 3, seconds=60, every=2.0)
+            wait_for(phone, lambda i: (percent_of(i) or 0) > 3, seconds=30, every=2.0)
             stop = find(controls(phone), "إلغاء التحميل", "مسح الصف")
             if stop is None:
                 capture(phone, folder, "03-no-cancel")
@@ -992,7 +1001,7 @@ def download_checks(crawler):
                       % (screen_words(phone), job_words(app)))
             else:
                 phone.tap(stop["x"], stop["y"])
-                cancelled = wait_for(phone, lambda i: find(i, "ملغي"), seconds=30)
+                cancelled = wait_for(phone, lambda i: find(i, "ملغي"), seconds=20)
                 after = published_files(phone)
                 new = [name for name in after if name not in before]
                 if new:
@@ -1002,9 +1011,9 @@ def download_checks(crawler):
                 else:
                     checks.append({"title": "Cancel left no file and said so", "severity": "info",
                                    "screens": ["download-checks"], "detail": "cancelled"})
+                    flush()
 
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "checks.json").write_text(json.dumps(checks, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    flush()
     crawler.issues.extend([c for c in checks if c["severity"] != "info"])
     crawler.download_checks = checks
     print("download checks: %d run, %d findings"
