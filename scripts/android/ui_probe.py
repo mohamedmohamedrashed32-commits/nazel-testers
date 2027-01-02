@@ -121,6 +121,11 @@ def main(argv=None):
 
     # a fixture of our own, so there is a finished file to press buttons on
     fixtures = Path("/tmp/nazel-probe-fixtures")
+    fixtures.mkdir(parents=True, exist_ok=True)
+    # A megabyte at the fixture's 1 KiB/s is over a quarter of an hour of transfer,
+    # so the X is pressed on something that is genuinely still running: the small
+    # slow.mp4 finished before the step could reach it and left nothing to cancel.
+    (fixtures / "cancel-big.mp4").write_bytes(b"\0" * (1024 * 1024))
     fixture_download.make(fixtures)
     server = fixture_download.ThreadingHTTPServer(("127.0.0.1", 0), fixture_download.Handler)
     server.daemon_threads = True
@@ -192,7 +197,7 @@ def main(argv=None):
     if not crawl.back_to_link(phone):
         report["steps"].append({"step": "cancel", "error": "the link screen was not reachable"})
     else:
-        slow = base + "/slow.mp4"
+        slow = base + "/cancel-big.mp4"
         landed, _, _ = crawl.type_link(phone, slow)
         if not landed:
             report["steps"].append({"step": "cancel", "error": "the slow link did not land"})
@@ -203,19 +208,29 @@ def main(argv=None):
             row = crawl.wait_for(phone, lambda i: crawl.row_pill(i, slow), seconds=180)
             if row is not None:
                 phone.tap(row["x"], row["y"])
-                before = published_files = crawl.published_files(phone)
-                reached = 0
-                deadline = time.monotonic() + 90
+                before = crawl.published_files(phone)
+                # Wait for the row's own X, not for a progress number: the X is what
+                # he presses, and it is there as soon as the transfer starts.
+                cross, job, reached = None, None, 0
+                deadline = time.monotonic() + 30
                 while time.monotonic() < deadline:
-                    reached = int(crawl.app_state(phone).get("progress") or 0)
-                    if reached >= 8:
+                    items = crawl.controls(phone)
+                    cross = crawl.find(items, "إلغاء التحميل")
+                    job = next((j for j in crawl.app_jobs(phone)
+                                if str(j.get("state")) in ("running", "queued")), None)
+                    reached = int((job or {}).get("percent") or 0)
+                    if cross is not None or job is not None:
                         break
                     time.sleep(2)
-                open_downloads(phone)
                 running = screen(phone, folder, "cancel-01-running")
-                job = next((j for j in crawl.app_jobs(phone) if str(j.get("title")) == "slow"), None)
-                answer = api(phone, "/api/jobs/cancel", {"id": job.get("id")}) if job else None
+                if cross is not None:
+                    phone.tap(cross["x"], cross["y"])
+                    answer, how = {"tapped": "إلغاء التحميل"}, "the X on the row"
+                else:
+                    answer = api(phone, "/api/jobs/cancel", {"id": job.get("id")}) if job else None
+                    how = "the endpoint, because the X was not in the control tree"
                 pressed = answer is not None
+                report["cancel_how"] = how
                 time.sleep(1.0)
                 just = screen(phone, folder, "cancel-02-pressed")
                 time.sleep(4.0)
@@ -224,7 +239,8 @@ def main(argv=None):
                 files = crawl.published_files(phone)
                 partials = phone.adb("shell", "run-as", args.app_id, "find", "files/jobs",
                                      "-name", "*.parts", "-o", "-name", "*.part", quiet=True)
-                report["steps"].append({"step": "cancel", "pressed": pressed, "answer": answer,
+                report["steps"].append({"step": "cancel", "pressed": pressed, "how": how,
+                                        "answer": answer, "before": before,
                                         "progress_when_pressed": reached, "running": running,
                                         "just_after": just, "after": after, "jobs": jobs,
                                         "media_files": files, "partials": partials.strip()[:400]})
