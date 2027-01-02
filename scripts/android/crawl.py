@@ -681,6 +681,33 @@ def job_words(probe_result):
     return "the app's own jobs said %r" % (states,)
 
 
+def api_timeline(phone, folder, name, seconds=90, every=2.0):
+    """The app's own numbers, second by second, beside what the screen shows.
+
+    A page that does not redraw and an engine that is not moving look the same in a
+    screenshot. The app's /api/state version and progress, and its /api/jobs states,
+    say which one it is.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    port, token = app_port(phone), app_token(phone)
+    rows, began = [], time.monotonic()
+    while time.monotonic() - began < seconds:
+        state, _ = app_api(phone, "/api/state", port, token)
+        jobs, _ = app_api(phone, "/api/jobs", port, token)
+        rows.append({
+            "t": round(time.monotonic() - began, 1),
+            "version": (state or {}).get("version"),
+            "progress": (state or {}).get("progress"),
+            "busy": (state or {}).get("busy"),
+            "jobs": [(j.get("state"), j.get("percent")) for j in ((jobs or {}).get("jobs") or [])],
+            "screen": [i["text"] for i in controls(phone) if re.search(r"\d{1,3}%|شغال|إيقاف|استكمال", i["text"])][:6],
+        })
+        time.sleep(every)
+    (folder / (name + ".timeline.json")).write_text(
+        json.dumps(rows, indent=2, ensure_ascii=False)[:400000], encoding="utf-8")
+    return rows
+
+
 def screen_words(phone):
     """Every word on the screen now, in order, so a finding carries what the phone showed."""
     words = [item["text"] for item in controls(phone) if item["text"]]
@@ -905,15 +932,21 @@ def download_checks(crawler):
                   "resume: no download row appeared%s; the screen said %r"
                   % ((": " + what) if what else "", [i["text"] for i in items][:20]))
         else:
+            timeline = api_timeline(phone, folder, "02-timeline", seconds=60)
+            live = [row for row in timeline
+                    if any(state in ("running", "queued", "paused") for state, _ in row["jobs"])]
             part = wait_for(phone, lambda i: (percent_of(i) or 0) > 3 and (percent_of(i) or 100) < 95,
-                            seconds=90, every=2.0)
+                            seconds=30, every=2.0)
             if not part:
                 capture(phone, folder, "02-slow-stuck")
                 app_log(phone, folder, "02-slow-stuck")
                 app = probe(phone, folder, "02-slow-stuck")
                 issue("A slow download never showed progress", "major",
-                      "no percentage between 3%% and 95%%; the screen said %r; %s"
-                      % (screen_words(phone), job_words(app)))
+                      "no percentage between 3%% and 95%%; the screen said %r; %s; the app moved through "
+                      "%d samples with a live job (version %r..%r, progress %r..%r)"
+                      % (screen_words(phone), job_words(app), len(live),
+                         live[0]["version"] if live else None, live[-1]["version"] if live else None,
+                         live[0]["progress"] if live else None, live[-1]["progress"] if live else None))
             else:
                 # The running job's own pill says إيقاف and pauses it; the row's
                 # percentage is on the downloads screen, not always on a button.
